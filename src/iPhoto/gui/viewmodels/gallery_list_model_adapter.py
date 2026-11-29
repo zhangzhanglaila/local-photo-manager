@@ -82,6 +82,16 @@ class GalleryListModelAdapter(QAbstractListModel):
 
         return self._store.year_spans()
 
+    def month_spans(self) -> list[tuple[int, int, int, int]]:
+        """Expose ``(year, month, first_row, count)`` for single-year views."""
+
+        return self._store.month_spans()
+
+    def day_spans(self) -> list[tuple[int, int, int, int, int]]:
+        """Expose ``(year, month, day, first_row, count)`` for month-sized views."""
+
+        return self._store.day_spans()
+
     def roleNames(self) -> Dict[int, bytes]:
         return role_names(super().roleNames())
 

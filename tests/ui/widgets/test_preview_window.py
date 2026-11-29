@@ -17,6 +17,7 @@ from iPhoto.gui.ui.widgets.preview_window import (
     _RHI_PREVIEW_SHADOW_PADDING,
     _PreviewWheelGuard,
     _RhiPreviewPopup,
+    _warm_rotation_probe,
 )
 
 
@@ -34,6 +35,7 @@ def test_do_close_unloads_media_and_hides_window() -> None:
     window._close_timer = Mock()
     window._media = Mock()
     window._rhi_popup = Mock()
+    window._frame = Mock()
     window.hide = Mock()
 
     PreviewWindow._do_close(window)
@@ -64,6 +66,20 @@ def _make_preview_window_for_show() -> PreviewWindow:
     window.show = Mock()
     window.raise_ = Mock()
     return window
+
+
+def test_warm_rotation_probe_is_submitted_once_per_source() -> None:
+    window = PreviewWindow.__new__(PreviewWindow)
+    window._probe_executor = Mock()
+    window._rotation_probe_warmed = set()
+
+    PreviewWindow.warm_rotation_probe(window, Path("D:/fake/clip.mov"))
+    PreviewWindow.warm_rotation_probe(window, Path("D:/fake/clip.mov"))
+
+    window._probe_executor.submit.assert_called_once()
+    args = window._probe_executor.submit.call_args.args
+    assert args[0] is _warm_rotation_probe
+    assert args[1] == Path("D:/fake/clip.mov")
 
 
 def test_show_preview_uses_rhi_popup_for_unedited_video_on_macos() -> None:

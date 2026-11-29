@@ -36,6 +36,7 @@ from .insightface_compat import (  # noqa: F401 - re-exported for existing call 
     _build_face_analysis_init_error,
     _face_session_options,
     _install_insightface_mask_renderer_stubs,
+    _install_insightface_session_options,
     _install_runtime_typing_compat,
     _patch_insightface_alignment_estimate,
     _resolve_execution_providers,
@@ -257,6 +258,10 @@ class FaceClusterPipeline:
         try:
             _install_runtime_typing_compat()
             _install_insightface_mask_renderer_stubs()
+            # InsightFace drops ``sess_options`` while building each session, so the
+            # bounded options must be injected in its router, not only passed to
+            # ``FaceAnalysis`` below.
+            _install_insightface_session_options()
             from insightface.app.face_analysis import FaceAnalysis
         except ImportError as exc:
             raise RuntimeError(

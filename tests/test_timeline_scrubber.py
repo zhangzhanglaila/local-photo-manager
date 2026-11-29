@@ -432,6 +432,161 @@ def test_drag_does_not_query_the_database(qapp: QApplication) -> None:
     assert calls == [], "dragging must not fetch rows synchronously"
     assert view._date_badge.text()
 
+class _GranularModel(_GridModel):
+    """Model whose visible range is narrower than a library."""
+
+    def __init__(self, years, months, days, row_count: int = 500):
+        super().__init__()
+        self._years = years
+        self._months = months
+        self._days = days
+        self._row_count = row_count
+
+    def rowCount(self, parent=None) -> int:  # type: ignore[override]
+        return self._row_count
+
+    def year_spans(self):
+        return list(self._years)
+
+    def month_spans(self):
+        return list(self._months)
+
+    def day_spans(self):
+        return list(self._days)
+
+
+def test_single_year_album_gets_a_month_rail(qapp: QApplication) -> None:
+    """An album that fits in one year must still be scrubbable."""
+
+    from iPhoto.gui.ui.widgets.gallery_grid_view import GalleryGridView
+
+    model = _GranularModel(
+        years=[(2025, 0, 100)],
+        months=[(2025, 3, 0, 10), (2025, 2, 10, 20), (2025, 1, 30, 70)],
+        days=[],
+    )
+    view = GalleryGridView()
+    view.resize(1000, 640)
+    view.setModel(model)
+    view.show()
+    qapp.processEvents()
+    view._refresh_timeline()
+    qapp.processEvents()
+
+    scrubber = view._timeline_scrubber
+    assert scrubber.granularity() == "month"
+    assert scrubber.isVisible() is True
+    assert len(scrubber.labels()) == 3
+    view.close()
+
+
+def test_month_sized_album_gets_a_day_rail(qapp: QApplication) -> None:
+    """A one-month folder has two months at most, so days are the useful unit."""
+
+    from iPhoto.gui.ui.widgets.gallery_grid_view import GalleryGridView
+
+    days = [(2025, 6, day, 0, 1) for day in range(30, 18, -1)]
+    model = _GranularModel(
+        years=[(2025, 0, 100)],
+        months=[(2025, 6, 0, 90), (2025, 5, 90, 10)],
+        days=days,
+    )
+    view = GalleryGridView()
+    view.resize(1000, 640)
+    view.setModel(model)
+    view.show()
+    qapp.processEvents()
+    view._refresh_timeline()
+    qapp.processEvents()
+
+    scrubber = view._timeline_scrubber
+    assert scrubber.granularity() == "day"
+    assert scrubber.isVisible() is True
+    assert len(scrubber.labels()) == len(days)
+    view.close()
+
+
+def test_wide_view_never_asks_for_day_buckets(qapp: QApplication) -> None:
+    """The finer day aggregate is lazy: a multi-year library must not pay for it."""
+
+    from iPhoto.gui.ui.widgets.gallery_grid_view import GalleryGridView
+
+    class _CountingModel(_GridModel):
+        def __init__(self):
+            super().__init__()
+            self.day_calls = 0
+
+        def month_spans(self):
+            return [(2025, month, 0, 1) for month in range(12, 0, -1)]
+
+        def day_spans(self):
+            self.day_calls += 1
+            return []
+
+    model = _CountingModel()
+    view = GalleryGridView()
+    view.resize(1000, 640)
+    view.setModel(model)
+    view.show()
+    qapp.processEvents()
+    view._refresh_timeline()
+    qapp.processEvents()
+
+    assert view._timeline_scrubber.granularity() == "year"
+    assert model.day_calls == 0
+    view.close()
+
+
+def test_single_day_album_keeps_the_rail_hidden(qapp: QApplication) -> None:
+    from iPhoto.gui.ui.widgets.gallery_grid_view import GalleryGridView
+
+    model = _GranularModel(
+        years=[(2025, 0, 1)],
+        months=[(2025, 6, 0, 1)],
+        days=[(2025, 6, 12, 0, 1)],
+        row_count=1,
+    )
+    view = GalleryGridView()
+    view.resize(1000, 640)
+    view.setModel(model)
+    view.show()
+    qapp.processEvents()
+    view._refresh_timeline()
+    qapp.processEvents()
+
+    assert view._timeline_scrubber.isVisible() is False
+    view.close()
+
+
+def test_active_date_maps_to_the_day_span(qapp: QApplication) -> None:
+    from iPhoto.gui.ui.widgets.gallery_grid_view import GalleryGridView
+
+    class _DatedModel(_GranularModel):
+        def data(self, index, role: int = 0):
+            if int(role) == int(Roles.DT):
+                return datetime(2025, 6, 12)
+            return None
+
+    days = [(2025, 6, day, 0, 1) for day in range(30, 18, -1)]
+    model = _DatedModel(
+        years=[(2025, 0, 100)],
+        months=[(2025, 6, 0, 90), (2025, 5, 90, 10)],
+        days=days,
+    )
+    view = GalleryGridView()
+    view.resize(1000, 640)
+    view.setModel(model)
+    view.show()
+    qapp.processEvents()
+    view._refresh_timeline()
+    qapp.processEvents()
+
+    view._on_visible_rows_for_timeline(0, 8)
+
+    assert view._timeline_scrubber.active_key() == 20250612
+    view.close()
+
+
 def test_drag_keeps_the_pill_level_with_the_dot(qapp: QApplication) -> None:
     """The pill must sit level with the ball, including while the pointer moves.
 

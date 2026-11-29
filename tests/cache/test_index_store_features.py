@@ -8,6 +8,17 @@ from iPhoto.cache.index_store import IndexStore
 def store(tmp_path: Path) -> IndexStore:
     return IndexStore(tmp_path)
 
+def test_mtime_ns_round_trips_alongside_capture_time(store: IndexStore) -> None:
+    store.write_rows(
+        [{"rel": "a.mov", "bytes": 10, "ts": 1700000000000000, "mtime_ns": 1600000000000000000}]
+    )
+
+    row = next(store.read_all())
+
+    assert row["mtime_ns"] == 1600000000000000000
+    assert row["ts"] == 1700000000000000
+
+
 def test_sync_favorites(store: IndexStore) -> None:
     """Test synchronizing favorites from a list."""
     rows = [

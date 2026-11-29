@@ -226,6 +226,57 @@ class AssetQueryMixin:
         finally:
             if should_close:
                 conn.close()
+
+    def count_by_day(
+        self,
+        *,
+        album_path: Optional[str] = None,
+        include_subalbums: bool = True,
+        filter_hidden: bool = True,
+        filter_params: Optional[Dict[str, Any]] = None,
+    ) -> List[Tuple[int, int, int, int]]:
+        """Return ``(year, month, day, count)`` buckets for the current scope.
+
+        Same aggregate as :meth:`count_by_year_month`, one level finer. A month
+        view (a trip album, a single folder) has no use for a month rail — it has
+        two or three months at most — so the scrubber needs day buckets there.
+        The query is still one ``GROUP BY`` over the filtered index; it returns
+        at most a few hundred rows for a whole library.
+        """
+
+        query, params = QueryBuilder.build_pagination_query(
+            select_clause="SELECT substr(dt, 1, 10) AS bucket_day, COUNT(*) AS bucket_count",
+            album_path=album_path,
+            include_subalbums=include_subalbums,
+            filter_hidden=filter_hidden,
+            filter_params=filter_params,
+            sort_by_date=False,
+            limit=None,
+        )
+        query += " GROUP BY bucket_day ORDER BY bucket_day DESC"
+
+        conn = self._db_manager.get_connection()
+        should_close = (conn != self._db_manager._conn)
+        try:
+            cursor = conn.cursor()
+            cursor.execute(query, params)
+            buckets: List[Tuple[int, int, int, int]] = []
+            for day, count in cursor:
+                if not isinstance(day, str) or len(day) < 10:
+                    continue
+                try:
+                    year = int(day[0:4])
+                    month = int(day[5:7])
+                    day_of_month = int(day[8:10])
+                    bucket_count = int(count or 0)
+                except (TypeError, ValueError):
+                    continue
+                buckets.append((year, month, day_of_month, bucket_count))
+            return buckets
+        finally:
+            if should_close:
+                conn.close()
+
     def read_geotagged(self) -> Iterator[Dict[str, Any]]:
         """Yield only rows that contain GPS metadata."""
         conn = self._db_manager.get_connection()

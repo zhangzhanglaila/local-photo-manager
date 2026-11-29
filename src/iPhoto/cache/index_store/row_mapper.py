@@ -25,7 +25,7 @@ def insert_rows(
         return
 
     columns = [
-        "rel", "id", "parent_album_path", "dt", "ts", "bytes", "mime",
+        "rel", "id", "parent_album_path", "dt", "ts", "bytes", "mtime_ns", "mime",
         "make", "model", "lens", "iso", "f_number", "exposure_time",
         "exposure_compensation", "focal_length", "w", "h", "gps",
         "content_id", "frame_rate", "codec", "still_image_time", "dur",
@@ -62,6 +62,7 @@ def row_to_db_params(row: Dict[str, Any]) -> List[Any]:
         row.get("dt"),
         row.get("ts"),
         row.get("bytes"),
+        row.get("mtime_ns"),
         row.get("mime"),
         row.get("make"),
         row.get("model"),

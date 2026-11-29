@@ -50,6 +50,10 @@ class ExifToolMetadataProvider(IMetadataProvider):
         row = {
             "rel": rel,
             "bytes": stat.st_size,
+            # The incremental scan compares this with the file on disk. ``ts`` is
+            # overwritten below with the capture timestamp and therefore cannot
+            # serve that purpose: exported videos would look modified forever.
+            "mtime_ns": stat.st_mtime_ns,
             "dt": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
             "ts": int(stat.st_mtime * 1_000_000),
             "id": f"as_{compute_file_id(file_path)}",

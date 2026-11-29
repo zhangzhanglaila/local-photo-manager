@@ -113,6 +113,16 @@ class AssetRepositoryPort(Protocol):
     ) -> list[tuple[int, int, int]]:
         """Return ``(year, month, count)`` buckets for the current scope."""
 
+    def count_by_day(
+        self,
+        *,
+        album_path: str | None = None,
+        include_subalbums: bool = True,
+        filter_hidden: bool = True,
+        filter_params: dict[str, Any] | None = None,
+    ) -> list[tuple[int, int, int, int]]:
+        """Return ``(year, month, day, count)`` buckets for the current scope."""
+
     def read_geotagged(self) -> Iterator[dict[str, Any]]:
         """Yield only rows that contain GPS metadata."""
 

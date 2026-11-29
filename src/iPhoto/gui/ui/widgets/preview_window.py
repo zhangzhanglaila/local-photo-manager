@@ -178,6 +178,15 @@ class _VideoView(QGraphicsView):
         self._image_item.setPos(x, y)
 
 
+def _warm_rotation_probe(source: Path) -> None:
+    """Populate the shared rotation cache without blocking the UI thread."""
+
+    try:
+        probe_video_rotation(source)
+    except Exception:  # noqa: BLE001 - warm-up is best effort
+        return
+
+
 def _preview_needs_rotation_safe_surface(source: Path) -> bool:
     """Return True when Qt's video item would double-rotate *source*.
 
@@ -551,6 +560,7 @@ class PreviewWindow(QWidget):
         self._active_source_key = ""
         self._probe_future: Optional[Future[tuple[float, float]]] = None
         self._using_rhi_popup = False
+        self._rotation_probe_warmed: set[str] = set()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(
@@ -596,6 +606,29 @@ class PreviewWindow(QWidget):
         self._close_timer.timeout.connect(self._do_close)
         self._probe_result_ready.connect(self._on_probe_result_ready)
         self.hide()
+
+    def warm_rotation_probe(self, source: Path | str) -> None:
+        """Start the container-rotation probe for *source* in the background.
+
+        Opening the popup needs the 180-degree verdict to choose between the
+        plain and RHI surfaces, and probing on the GUI thread costs ~100 ms on a
+        cold cache. The grid emits a probe hint on press, so the probe is usually
+        finished by the time the long-press timer fires.
+        """
+
+        path = Path(source)
+        try:
+            key = str(path.resolve())
+        except OSError:
+            key = str(path)
+        warmed = getattr(self, "_rotation_probe_warmed", None)
+        if warmed is None:
+            warmed = set()
+            self._rotation_probe_warmed = warmed
+        if key in warmed:
+            return
+        warmed.add(key)
+        self._probe_executor.submit(_warm_rotation_probe, path)
 
     def show_preview(
         self,

@@ -34,6 +34,8 @@ class AssetGrid(QListView):
     itemClicked = Signal(QModelIndex)
     itemDoubleClicked = Signal(QModelIndex)
     requestPreview = Signal(QModelIndex)
+    #: Emitted on press so a video probe can finish before the long-press timer.
+    previewProbeRequested = Signal(QModelIndex)
     previewReleased = Signal()
     previewCancelled = Signal()
     visibleRowsChanged = Signal(int, int)
@@ -77,6 +79,10 @@ class AssetGrid(QListView):
                 self._long_press_active = False
                 self._press_timer.stop()
                 if self._preview_enabled:
+                    # The long-press threshold gives a background rotation probe
+                    # time to finish; otherwise the preview blocks the UI thread
+                    # on ffprobe for ~100 ms before it can open.
+                    self.previewProbeRequested.emit(index)
                     self._press_timer.start(LONG_PRESS_THRESHOLD_MS)
         super().mousePressEvent(event)
 

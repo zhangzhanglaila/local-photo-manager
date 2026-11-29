@@ -62,6 +62,27 @@ def test_asset_grid_long_press_emits_preview(qapp: QApplication) -> None:
     assert release_spy.count() > 0
 
 
+def test_asset_grid_asks_for_a_probe_on_press(qapp: QApplication) -> None:
+    """The 400 ms hold is the budget for a background ffprobe."""
+
+    grid = AssetGrid()
+    model = QStandardItemModel()
+    model.appendRow(QStandardItem("item"))
+    grid.setModel(model)
+    grid.setIconSize(grid.iconSize())
+    grid.show()
+    qapp.processEvents()
+
+    pos = grid.visualRect(model.index(0, 0)).center()
+    probe_spy = QSignalSpy(grid.previewProbeRequested)
+
+    QTest.mousePress(grid.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    qapp.processEvents()
+
+    assert probe_spy.count() == 1
+    QTest.mouseRelease(grid.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+
+
 def test_asset_grid_suppresses_first_macos_preview_leave(qapp: QApplication) -> None:
     grid = AssetGrid()
     model = QStandardItemModel()

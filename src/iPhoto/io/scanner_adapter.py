@@ -130,6 +130,7 @@ def _fallback_row_for_path(root: Path, path: Path) -> Dict[str, Any]:
     row: Dict[str, Any] = {
         "rel": path.relative_to(root).as_posix(),
         "bytes": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
         "dt": dt_obj.isoformat().replace("+00:00", "Z"),
         "ts": int(stat.st_mtime * 1_000_000),
         "id": f"as_{compute_file_id(path)}",
@@ -141,6 +142,39 @@ def _fallback_row_for_path(root: Path, path: Path) -> Dict[str, Any]:
     }
     row["face_status"] = initial_face_status(row)
     return row
+
+
+def _cached_row_for_unchanged_file(
+    cached: Dict[str, Any],
+    stat_result: os.stat_result,
+) -> Optional[Dict[str, Any]]:
+    """Return *cached* when the file is unchanged since it was indexed.
+
+    The comparison uses the file's own modification time (``mtime_ns``), not the
+    capture timestamp stored in ``ts``. Those two differ for any exported video
+    whose QuickTime creation date is earlier than the copy's mtime, and using
+    ``ts`` made the scanner re-probe every such file on every launch.
+
+    Rows indexed before the ``mtime_ns`` column existed carry no mtime. They are
+    accepted on a size match and get a backfilled mtime, so the next scan can
+    compare exactly without re-extracting metadata first.
+    """
+
+    if cached.get("bytes") != stat_result.st_size:
+        return None
+
+    cached_mtime = cached.get("mtime_ns")
+    if cached_mtime is None:
+        backfilled = dict(cached)
+        backfilled["mtime_ns"] = stat_result.st_mtime_ns
+        return backfilled
+
+    try:
+        unchanged = int(cached_mtime) == int(stat_result.st_mtime_ns)
+    except (TypeError, ValueError):
+        return None
+    return cached if unchanged else None
+
 
 def process_media_paths(
     root: Path, image_paths: List[Path], video_paths: List[Path]
@@ -246,14 +280,13 @@ def scan_album(
             if cached:
                 try:
                     stat = p.stat()
-                    # Validate cache
-                    cached_ts = cached.get("ts")
-                    current_ts = int(stat.st_mtime * 1_000_000)
-                    if cached.get("bytes") == stat.st_size and abs((cached_ts or 0) - current_ts) <= 1_000_000:
-                        yield cached
-                        continue
                 except OSError:
                     pass
+                else:
+                    complete = _cached_row_for_unchanged_file(cached, stat)
+                    if complete is not None:
+                        yield complete
+                        continue
 
             paths_to_process.append(p)
 

@@ -28,6 +28,9 @@ def _make_view(rect: QRect) -> Mock:
     view = Mock()
     view.visualRect.return_value = rect
     view.viewport.return_value = viewport
+    # A bare Mock attribute would be truthy, and the handler would treat every
+    # request as a model reset.
+    view._model_resetting = False
     return view
 
 
@@ -65,6 +68,87 @@ def test_request_preview_passes_adjustments_and_trim_to_preview_window() -> None
     assert kwargs["adjustments"] == {"Exposure": 0.5}
     assert kwargs["trim_range_ms"] == (1000, 4000)
     assert kwargs["adjusted_preview"] is True
+
+
+def test_preview_registers_foreground_viewing_once() -> None:
+    preview_window = Mock()
+    controller = PreviewController(preview_window)
+    states: list[bool] = []
+    controller.previewActiveChanged.connect(states.append)
+
+    view = _make_view(QRect(0, 0, 120, 90))
+    index = _make_index(
+        {
+            Roles.IS_VIDEO: True,
+            Roles.IS_LIVE: False,
+            Roles.ABS: "D:/fake/clip.mp4",
+            Roles.INFO: {"w": 1920, "h": 1080},
+        }
+    )
+
+    controller._handle_request_preview(view, index)
+    assert states == [True]
+
+    # A second show without a close must not increment the runtime counter again.
+    controller._handle_request_preview(view, index)
+    assert states == [True]
+
+    controller.close_preview_after_release()
+    controller.close_preview(False)
+    assert states == [True, False], "foreground registration must be paired"
+
+
+def test_image_preview_also_registers_foreground_viewing() -> None:
+    preview_window = Mock()
+    controller = PreviewController(preview_window)
+    states: list[bool] = []
+    controller.previewActiveChanged.connect(states.append)
+
+    view = _make_view(QRect(0, 0, 120, 90))
+    index = _make_index(
+        {
+            Roles.IS_IMAGE: True,
+            Roles.IS_VIDEO: False,
+            Roles.IS_LIVE: False,
+            Roles.ABS: "D:/fake/photo.jpg",
+            Roles.INFO: {"w": 4000, "h": 3000},
+        }
+    )
+
+    controller._handle_request_preview(view, index)
+
+    preview_window.show_image_preview.assert_called_once()
+    assert states == [True]
+
+
+def test_press_hint_warms_the_video_probe() -> None:
+    preview_window = Mock()
+    controller = PreviewController(preview_window)
+    view = _make_view(QRect(0, 0, 120, 90))
+    video_index = _make_index(
+        {
+            Roles.IS_VIDEO: True,
+            Roles.IS_LIVE: False,
+            Roles.ABS: "D:/fake/clip.mp4",
+        }
+    )
+    image_index = _make_index(
+        {
+            Roles.IS_VIDEO: False,
+            Roles.IS_LIVE: False,
+            Roles.IS_IMAGE: True,
+            Roles.ABS: "D:/fake/photo.jpg",
+        }
+    )
+
+    controller._warm_preview_probe(view, video_index)
+    preview_window.warm_rotation_probe.assert_called_once_with(
+        Path("D:/fake/clip.mp4")
+    )
+
+    preview_window.warm_rotation_probe.reset_mock()
+    controller._warm_preview_probe(view, image_index)
+    preview_window.warm_rotation_probe.assert_not_called()
 
 
 def test_request_preview_falls_back_to_raw_video_without_edit_service() -> None:

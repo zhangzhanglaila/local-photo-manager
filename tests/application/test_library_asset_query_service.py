@@ -53,6 +53,12 @@ class _Repository:
     def read_geotagged(self):
         return list(self.geotagged_rows)
 
+    def count_by_year_month(self, **kwargs):
+        return [(2024, 1, 3)]
+
+    def count_by_day(self, **kwargs):
+        return [(2024, 1, 2, 3)]
+
     def update_location(self, rel: str, location: str) -> None:
         self.location_updates.append((rel, location))
 
@@ -249,6 +255,33 @@ def test_date_query_compares_scanned_utc_rows_with_naive_bounds(tmp_path: Path) 
     )
 
     assert [row["id"] for row in rows] == ["inside"]
+
+
+def test_day_buckets_come_from_one_aggregate(tmp_path: Path) -> None:
+    library_root = tmp_path / "Library"
+    album_root = library_root / "Trip"
+    album_root.mkdir(parents=True)
+    repo = _Repository()
+    service = LibraryAssetQueryService(library_root, repository_factory=lambda _root: repo)
+
+    query = AssetQuery(album_path="Trip", include_subalbums=True)
+
+    assert service.count_query_day_buckets(query) == [(2024, 1, 2, 3)]
+
+
+def test_day_buckets_are_derived_from_rows_for_in_memory_queries(tmp_path: Path) -> None:
+    library_root = tmp_path / "Library"
+    repo = _Repository()
+    repo.all_rows = [
+        {"rel": "a.jpg", "id": "a", "album_id": "album-a", "dt": "2024-01-02T10:00:00", "live_role": 0},
+        {"rel": "b.jpg", "id": "b", "album_id": "album-a", "dt": "2024-01-02T11:00:00", "live_role": 0},
+        {"rel": "c.jpg", "id": "c", "album_id": "album-a", "dt": "2024-01-01T09:00:00", "live_role": 0},
+    ]
+    service = LibraryAssetQueryService(library_root, repository_factory=lambda _root: repo)
+
+    buckets = service.count_query_day_buckets(AssetQuery(album_id="album-a"))
+
+    assert buckets == [(2024, 1, 2, 2), (2024, 1, 1, 1)]
 
 
 def test_asset_id_query_materialises_rows_once_for_all_windows(tmp_path: Path) -> None:

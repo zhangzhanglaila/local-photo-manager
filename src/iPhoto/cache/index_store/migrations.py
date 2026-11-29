@@ -63,6 +63,7 @@ class SchemaMigrator:
                 dt TEXT,
                 ts INTEGER,
                 bytes INTEGER,
+                mtime_ns INTEGER,
                 mime TEXT,
                 make TEXT,
                 model TEXT,
@@ -128,6 +129,11 @@ class SchemaMigrator:
             "location": "ALTER TABLE assets ADD COLUMN location TEXT",
             "parent_album_path": "ALTER TABLE assets ADD COLUMN parent_album_path TEXT",
             "face_status": "ALTER TABLE assets ADD COLUMN face_status TEXT",
+            # File modification time, kept separate from ``ts`` (the capture
+            # timestamp). The incremental scan compares this with the file on
+            # disk; comparing capture time with mtime marked every exported video
+            # as changed and re-ran ffprobe for the whole library on each start.
+            "mtime_ns": "ALTER TABLE assets ADD COLUMN mtime_ns INTEGER",
         }
 
         # Add missing columns

@@ -61,6 +61,57 @@ def _face_session_options():
 
     return bounded_session_options(THREAD_LIMIT_ENV)
 
+
+_SESSION_OPTIONS_PATCH_ATTR = "_iphotron_bounded_session_options"
+
+
+def _patch_model_router_session_options(router_cls, options_factory) -> bool:
+    """Make *router_cls* pass bounded ONNX Runtime options to every session.
+
+    InsightFace's ``model_zoo.get_model()`` forwards ``providers`` and
+    ``provider_options`` to ``ModelRouter.get_model()`` but silently drops
+    ``sess_options``. ONNX Runtime therefore keeps its default
+    ``intra_op_num_threads=0`` — one thread per core — and a single scan of a
+    24-core machine used ~14-21 cores, starving the interface and any video
+    preview. Wrapping the router is the seam that survives that loss: every
+    session passes through it, whether the caller supplied options or not.
+
+    Returns ``True`` the first time the class is patched, ``False`` afterwards.
+    """
+
+    if getattr(router_cls, _SESSION_OPTIONS_PATCH_ATTR, False):
+        return False
+
+    original = router_cls.get_model
+
+    def get_model_with_session_options(self, **kwargs):
+        if kwargs.get("sess_options") is None:
+            kwargs["sess_options"] = options_factory()
+        return original(self, **kwargs)
+
+    router_cls.get_model = get_model_with_session_options
+    setattr(router_cls, _SESSION_OPTIONS_PATCH_ATTR, True)
+    return True
+
+
+def _install_insightface_session_options() -> bool:
+    """Apply the bounded session policy to InsightFace model sessions.
+
+    Kept separate from :func:`_face_session_options` because the options object
+    itself is only half the fix: without this wrapper InsightFace throws it away.
+    """
+
+    try:
+        from insightface.model_zoo import model_zoo
+    except ImportError:
+        return False
+
+    router_cls = getattr(model_zoo, "ModelRouter", None)
+    if router_cls is None:  # pragma: no cover - defensive third-party drift
+        return False
+    return _patch_model_router_session_options(router_cls, _face_session_options)
+
+
 def _resolve_execution_providers() -> list[str]:
     try:
         import onnxruntime as ort

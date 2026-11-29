@@ -6,7 +6,7 @@ import copy
 import logging
 import os
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Protocol
+from typing import Dict, Iterable, List, Optional, Protocol, cast
 
 from PySide6.QtCore import QTimer
 
@@ -150,9 +150,11 @@ class GalleryCollectionStore(
         self._load_signals: Optional[GalleryLoadSignals] = None
         self._logger = logging.getLogger(__name__)
 
-        # Timeline (year rail): buckets are cached per query + total count.
+        # Timeline rail: year/month/day buckets are cached per query + total count.
         self._timeline_buckets: list[tuple[int, int, int]] = []
-        self._timeline_cache_key: Optional[tuple[int, int]] = None
+        self._timeline_cache_key: tuple | None = None
+        self._day_buckets: list[tuple[int, int, int, int]] = []
+        self._day_cache_key: tuple | None = None
         self._bucket_offsets: list[int] = []
         self._bucket_offsets_key: tuple[int, int] | None = None
 
@@ -439,6 +441,20 @@ class GalleryCollectionStore(
     def count(self) -> int:
         return self._total_count
 
+    def _buckets_cache_key(self) -> tuple:
+        """Identify the current bucket set.
+
+        Keyed on the query's *content*, not its ``id()``: a new ``AssetQuery`` can
+        reuse the id of a garbage-collected one, and with an unchanged total the
+        rail then kept the previous view's years (an album showed the library's
+        1970/2021… ladder instead of its own 2024). Direct mode has no query, so
+        the generation and the row count identify it instead.
+        """
+
+        if self._current_query is None:
+            return ("direct", self._generation, self._total_count)
+        return (repr(self._current_query), self._total_count)
+
     def timeline_buckets(self) -> list[tuple[int, int, int]]:
         """Return ``(year, month, count)`` for the current query, newest first.
 
@@ -455,15 +471,7 @@ class GalleryCollectionStore(
         # Direct mode already holds every DTO in memory, so grouping it costs a
         # single pass and no SQL at all. Query mode asks the index for one
         # aggregate instead of loading rows.
-        # Key on the query's *content*, not its id(): a new AssetQuery can reuse
-        # the id of a garbage-collected one, and with an unchanged total the rail
-        # then kept the previous view's years (an album showed the library's
-        # 1970/2021… ladder instead of its own 2024).
-        cache_key: tuple = (
-            ("direct", self._generation, self._total_count)
-            if query is None
-            else (repr(query), self._total_count)
-        )
+        cache_key = self._buckets_cache_key()
         if self._timeline_cache_key == cache_key:
             return list(self._timeline_buckets)
 
@@ -504,6 +512,63 @@ class GalleryCollectionStore(
         return [
             (year, month, count)
             for (year, month), count in sorted(counts.items(), reverse=True)
+        ]
+
+    def day_buckets(self) -> list[tuple[int, int, int, int]]:
+        """Return ``(year, month, day, count)`` for the current query, newest first.
+
+        Only views narrower than a few months ask for this (a single album is
+        usually one month), so the finer aggregate is a lazy second query and is
+        cached exactly like the month buckets.
+        """
+
+        query = self._current_query
+        if query is None and not self._direct_mode:
+            return []
+        if self._total_count <= 0:
+            return []
+
+        cache_key = self._buckets_cache_key()
+        if self._day_cache_key == cache_key:
+            return list(self._day_buckets)
+
+        if query is None:
+            buckets = self._day_buckets_from_row_cache()
+        else:
+            getter = getattr(self._asset_query_service, "count_query_day_buckets", None)
+            buckets = []
+            if callable(getter):
+                try:
+                    buckets = [
+                        (int(year), int(month), int(day), int(count))
+                        for year, month, day, count in getter(query)
+                    ]
+                except Exception:
+                    logging.getLogger(__name__).warning(
+                        "Timeline day buckets unavailable", exc_info=True
+                    )
+                    buckets = []
+
+        self._day_cache_key = cache_key
+        self._day_buckets = buckets
+        return list(buckets)
+
+    def _day_buckets_from_row_cache(self) -> list[tuple[int, int, int, int]]:
+        """Group the in-memory DTOs by ``(year, month, day)``, newest first."""
+
+        counts: dict[tuple[int, int, int], int] = {}
+        for dto in self._row_cache.values():
+            created_at = getattr(dto, "created_at", None)
+            if created_at is None:
+                continue
+            try:
+                key = (int(created_at.year), int(created_at.month), int(created_at.day))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            counts[key] = counts.get(key, 0) + 1
+        return [
+            (year, month, day, count)
+            for (year, month, day), count in sorted(counts.items(), reverse=True)
         ]
 
     def month_for_row(self, row: int) -> tuple[int, int] | None:
@@ -574,6 +639,57 @@ class GalleryCollectionStore(
             count = per_year[year]
             first_row = min(row, max(0, self._total_count - 1))
             result.append((year, first_row, count))
+            row += count
+        return result
+
+    def month_spans(self) -> list[tuple[int, int, int, int]]:
+        """Return ``(year, month, first_row, count)`` in display order (newest first).
+
+        A single-year album has no use for a year rail (one label is hidden by
+        design), so the rail falls back to months when the view spans at least
+        three of them.
+        """
+
+        return cast(
+            list[tuple[int, int, int, int]],
+            self._bucket_spans(self.timeline_buckets(), depth=2),
+        )
+
+    def day_spans(self) -> list[tuple[int, int, int, int, int]]:
+        """Return ``(year, month, day, first_row, count)``, newest first.
+
+        Day granularity is what makes an ordinary album (one month of photos)
+        scrubbable at all: its date range is narrower than a month, so neither a
+        year nor a month rail would have enough labels to be worth showing.
+        """
+
+        return cast(
+            list[tuple[int, int, int, int, int]],
+            self._bucket_spans(self.day_buckets(), depth=3),
+        )
+
+    def _bucket_spans(
+        self,
+        buckets: list[tuple[int, ...]],
+        *,
+        depth: int,
+    ) -> list[tuple[int, ...]]:
+        """Turn ``(…time parts…, count)`` buckets into ``(…parts…, first_row, count)``.
+
+        Buckets are in display order (newest first) and rows are sorted the same
+        way, so cumulative counts give each bucket's exact first row without
+        reading a single asset row.
+        """
+
+        result: list[tuple[int, ...]] = []
+        row = 0
+        for bucket in buckets:
+            parts = tuple(int(value) for value in bucket[:depth])
+            count = max(0, int(bucket[depth]))
+            if count <= 0:
+                continue
+            first_row = min(row, max(0, self._total_count - 1))
+            result.append((*parts, first_row, count))
             row += count
         return result
 

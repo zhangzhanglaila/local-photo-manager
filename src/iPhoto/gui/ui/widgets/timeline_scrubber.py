@@ -1,13 +1,15 @@
-"""Right-edge year rail for the photo gallery.
+"""Right-edge timeline rail for the photo gallery.
 
 The rail mirrors the timeline scrubber used by photo managers: a hairline track
-with one tick and label per year, a draggable position dot that
-tracks the visible date, and vertical space allocated in proportion to how many
-photos each year holds.
+with one tick and label per span, a draggable position dot that tracks the
+visible date, and vertical space allocated in proportion to how many photos each
+span holds.
 
-It owns no data of its own: the caller hands it ``(year, first_row, count)``
-triples that come from one aggregate query, so painting and hit-testing stay
-O(number of years).
+The span unit is chosen by the caller — years for a whole library, months or
+days when the view is narrower — so the rail is never hidden merely because an
+album fits inside one year. It owns no data of its own: the caller hands it
+``(key, first_row, count, label)`` tuples that come from one cached aggregate
+query, so painting and hit-testing stay O(number of spans).
 """
 
 from __future__ import annotations
@@ -47,9 +49,13 @@ class TimelineScrubber(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._spans: list[tuple[int, int, int]] = []
-        self._layout_y: list[float] = []
-        self._active_year: int | None = None
-        self._hover_year: int | None = None
+        #: Label per span. Spans are keyed by a sortable integer, so the same
+        #: rail can label years, months or days without knowing their meaning.
+        self._labels: list[str] = []
+        #: ``"year"``, ``"month"`` or ``"day"``; drives how a date maps to a key.
+        self._granularity = "year"
+        self._active_key: int | None = None
+        self._hover_key: int | None = None
         self._scrubbing = False
         self._current_y: float | None = None
         self.setFixedWidth(RAIL_WIDTH)
@@ -63,23 +69,44 @@ class TimelineScrubber(QWidget):
     def set_spans(self, spans: list[tuple[int, int, int]]) -> None:
         """Set ``(year, first_row, count)`` triples ordered newest first."""
 
-        merged: dict[int, tuple[int, int]] = {}
-        for year, row, count in spans:
-            key = int(year)
+        self.set_labelled_spans(
+            [(year, row, count, str(year)) for year, row, count in spans],
+            granularity="year",
+        )
+
+    def set_labelled_spans(
+        self,
+        spans: list[tuple[int, int, int, str]],
+        *,
+        granularity: str = "year",
+    ) -> None:
+        """Set ``(key, first_row, count, label)`` spans ordered newest first.
+
+        The key is any sortable integer; labels are supplied by the caller so the
+        rail can serve a year, a month or a day ladder without knowing the
+        calendar.
+        """
+
+        merged: dict[int, tuple[int, int, str]] = {}
+        for raw_key, row, count, label in spans:
+            key = int(raw_key)
             previous = merged.get(key)
             first_row = int(row) if previous is None else min(previous[0], int(row))
-            merged[key] = (first_row, max(0, int(count)) + (previous[1] if previous else 0))
-        # Newest year first and exactly one entry per year, so the rail can never
-        # print the same label twice.
-        self._spans = [
-            (year, merged[year][0], merged[year][1]) for year in sorted(merged, reverse=True)
-        ]
-        if self._active_year is not None and not any(
-            year == self._active_year for year, _row, _count in self._spans
-        ):
-            self._active_year = None
+            merged[key] = (
+                first_row,
+                max(0, int(count)) + (previous[1] if previous else 0),
+                label if previous is None else previous[2],
+            )
+        # Newest first and exactly one entry per key, so the rail can never print
+        # the same label twice.
+        ordered = sorted(merged, reverse=True)
+        self._spans = [(key, merged[key][0], merged[key][1]) for key in ordered]
+        self._labels = [merged[key][2] for key in ordered]
+        self._granularity = granularity
+        if self._active_key is not None and self._active_key not in merged:
+            self._active_key = None
         self._relayout()
-        # A single year is not worth a rail; the grid already shows dates.
+        # A single label is not worth a rail; the grid already shows dates.
         self.setVisible(len(self._spans) >= 2)
         self.update()
 
@@ -92,13 +119,46 @@ class TimelineScrubber(QWidget):
         return list(self._spans)
 
     def years(self) -> list[tuple[int, int]]:
-        return [(year, row) for year, row, _count in self._spans]
+        return [(key, row) for key, row, _count in self._spans]
+
+    def granularity(self) -> str:
+        """Return the label unit the rail was last built with."""
+
+        return self._granularity
+
+    def labels(self) -> list[str]:
+        return list(self._labels)
 
     def set_active_year(self, year: int | None) -> None:
-        if self._active_year == year:
+        self.set_active_key(year)
+
+    def set_active_key(self, key: int | None) -> None:
+        if self._active_key == key:
             return
-        self._active_year = year
+        self._active_key = key
         self.update()
+
+    def active_key(self) -> int | None:
+        return self._active_key
+
+    def set_active_for_date(
+        self,
+        year: int | None,
+        month: int | None = None,
+        day: int | None = None,
+    ) -> None:
+        """Highlight the span containing a date, at the rail's current unit."""
+
+        if year is None:
+            self.set_active_key(None)
+            return
+        if self._granularity == "day" and month and day:
+            self.set_active_key(int(year) * 10000 + int(month) * 100 + int(day))
+            return
+        if self._granularity == "month" and month:
+            self.set_active_key(int(year) * 100 + int(month))
+            return
+        self.set_active_key(int(year))
 
     # ------------------------------------------------------------------
     # Layout
@@ -143,7 +203,11 @@ class TimelineScrubber(QWidget):
         self._relayout()
 
     def year_at(self, y: int) -> tuple[int, int] | None:
-        """Return the ``(year, first_row)`` nearest to a widget-local *y*."""
+        """Return the ``(key, first_row)`` nearest to a widget-local *y*.
+
+        The key is a year in year mode and an encoded month/day otherwise; it is
+        only used for identity (hover highlight), never displayed directly.
+        """
 
         if not self._layout_y:
             return None
@@ -151,8 +215,8 @@ class TimelineScrubber(QWidget):
             range(len(self._layout_y)),
             key=lambda i: abs(self._layout_y[i] - float(y)),
         )
-        year, row, _count = self._spans[index]
-        return year, row
+        key, row, _count = self._spans[index]
+        return key, row
 
     def _track_bounds(self) -> tuple[float, float]:
         track_top = float(KNOB_CENTER_Y) + 4.0
@@ -292,10 +356,14 @@ class TimelineScrubber(QWidget):
         font.setWeight(QFont.Weight.Medium)
         painter.setFont(font)
 
-        for index, (year, _row, _count) in enumerate(self._spans):
+        # Day ladders can outrun a short rail. Ticks stay for every span, but a
+        # label is skipped when the previous one would overlap it; the active and
+        # hovered labels are always drawn so the current position stays legible.
+        last_label_y: float | None = None
+        for index, (key, _row, _count) in enumerate(self._spans):
             y = self._layout_y[index]
-            active = year == self._active_year
-            hovered = year == self._hover_year
+            active = key == self._active_key
+            hovered = key == self._hover_key
 
             painter.setPen(QPen(LABEL_ACTIVE_COLOR if active else TICK_COLOR, 1.0))
             painter.drawLine(
@@ -303,16 +371,26 @@ class TimelineScrubber(QWidget):
                 QRectF(track_x, y, 0, 0).topLeft(),
             )
 
+            if (
+                last_label_y is not None
+                and not active
+                and not hovered
+                and y - last_label_y < MIN_LABEL_GAP
+            ):
+                continue
+
             color = LABEL_ACTIVE_COLOR if active else LABEL_COLOR
             if hovered and not active:
                 color = QColor(60, 60, 67, 220)
             painter.setPen(color)
             label_rect = QRectF(0.0, y - 8.0, float(self.width() - LABEL_RIGHT_INSET), 16.0)
+            label = self._labels[index] if index < len(self._labels) else str(key)
             painter.drawText(
                 label_rect,
                 int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-                str(year),
+                label,
             )
+            last_label_y = y
 
         # Position dot: the draggable handle that also marks where the photos
         # currently are. A soft ring keeps it readable over photos.
@@ -349,8 +427,8 @@ class TimelineScrubber(QWidget):
         y = int(event.position().y())
         hit = self.year_at(y)
         hover = hit[0] if hit is not None else None
-        if hover != self._hover_year:
-            self._hover_year = hover
+        if hover != self._hover_key:
+            self._hover_key = hover
             self.update()
 
         row = self.row_at(y)
@@ -368,8 +446,8 @@ class TimelineScrubber(QWidget):
         super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event) -> None:
-        if self._hover_year is not None:
-            self._hover_year = None
+        if self._hover_key is not None:
+            self._hover_key = None
             self.update()
         if not self._scrubbing:
             self.hoverRowChanged.emit(-1, -1)

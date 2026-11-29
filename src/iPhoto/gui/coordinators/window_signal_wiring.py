@@ -109,6 +109,11 @@ class WindowSignalWiring:
         ui.video_area.playbackStateChanged.connect(
             self._host._gallery_interactions.on_video_playback_state_changed
         )
+        # Long-press previews are a second playback surface; without this they
+        # keep a full face/OCR scan running underneath the popup.
+        self._host._preview_controller.previewActiveChanged.connect(
+            self._host._gallery_interactions.on_video_playback_state_changed
+        )
 
         # Prev / Next overlay buttons
         ui.detail_page.prev_button.clicked.connect(self._host._playback.select_previous)

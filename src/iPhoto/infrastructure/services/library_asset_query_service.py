@@ -164,6 +164,34 @@ class LibraryAssetQueryService:
             _LOGGER.warning("Timeline bucket query failed; falling back to rows", exc_info=True)
             return self._buckets_from_rows(bucket_query)
 
+    def count_query_day_buckets(self, query: AssetQuery) -> list[tuple[int, int, int, int]]:
+        """Return ``(year, month, day, count)`` buckets for an application query.
+
+        The rail falls back to day labels when the view is narrower than a few
+        months (a trip album, a folder holding one month). It is the same single
+        ``GROUP BY`` as the month buckets, so it costs one small aggregate per
+        view change rather than a row walk.
+        """
+
+        bucket_query = self._count_query(query)
+        if self._requires_in_memory_query(bucket_query):
+            return self._day_buckets_from_rows(bucket_query)
+
+        filter_params = self._filter_params_for_query(bucket_query)
+        repository = self._repository()
+        try:
+            return list(
+                repository.count_by_day(
+                    filter_hidden=True,
+                    filter_params=filter_params,
+                    album_path=bucket_query.album_path,
+                    include_subalbums=bucket_query.include_subalbums,
+                )
+            )
+        except Exception:
+            _LOGGER.warning("Timeline day bucket query failed; falling back to rows", exc_info=True)
+            return self._day_buckets_from_rows(bucket_query)
+
     def _buckets_from_rows(self, query: AssetQuery) -> list[tuple[int, int, int]]:
         """Derive buckets by scanning rows (used for in-memory filter modes)."""
 
@@ -183,6 +211,28 @@ class LibraryAssetQueryService:
         return [
             (year, month, count)
             for (year, month), count in sorted(counts.items(), reverse=True)
+        ]
+
+    def _day_buckets_from_rows(self, query: AssetQuery) -> list[tuple[int, int, int, int]]:
+        """Derive day buckets by scanning rows (used for in-memory filter modes)."""
+
+        counts: dict[tuple[int, int, int], int] = {}
+        for row in self._filtered_query_rows(query):
+            if not isinstance(row, dict):
+                continue
+            raw = row.get("dt") or ""
+            if not isinstance(raw, str) or len(raw) < 10:
+                continue
+            try:
+                year = int(raw[0:4])
+                month = int(raw[5:7])
+                day = int(raw[8:10])
+            except ValueError:
+                continue
+            counts[(year, month, day)] = counts.get((year, month, day), 0) + 1
+        return [
+            (year, month, day, count)
+            for (year, month, day), count in sorted(counts.items(), reverse=True)
         ]
 
     def count_query_assets(self, query: AssetQuery) -> int:

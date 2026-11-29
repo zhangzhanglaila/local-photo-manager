@@ -7,6 +7,7 @@ the grid itself only forwards pointer/scroll events. Keeping them here leaves
 
 from __future__ import annotations
 
+import calendar
 import time
 
 from PySide6.QtCore import QPoint, QTimer
@@ -335,28 +336,100 @@ class GalleryTimelineMixin:
         badge.raise_()
 
     def _refresh_timeline(self) -> None:
-        """Rebuild the year rail from the model's cached year/row mapping."""
+        """Rebuild the rail from the model's cached bucket/row mapping."""
 
         scrubber = getattr(self, "_timeline_scrubber", None)
         if scrubber is None:
             return
-        model = self.model()
-        spans_provider = getattr(model, "year_spans", None)
-        years_provider = getattr(model, "year_start_rows", None)
-        if callable(spans_provider):
-            try:
-                scrubber.set_spans(list(spans_provider()))
-            except Exception:
-                scrubber.set_years([])
-        elif callable(years_provider):
-            try:
-                scrubber.set_years(list(years_provider()))
-            except Exception:
-                scrubber.set_years([])
-        else:
-            scrubber.set_years([])
+        spans, granularity = self._timeline_spans()
+        scrubber.set_labelled_spans(spans, granularity=granularity)
         self._apply_timeline_margins()
         self._layout_timeline_overlays()
+
+    def _timeline_spans(self) -> tuple[list[tuple[int, int, int, str]], str]:
+        """Pick the rail's unit and build its labels.
+
+        A year rail only makes sense when the view actually spans years: an
+        ordinary album is one folder holding one month of photos, which used to
+        leave it with no rail at all. The same cached aggregates therefore drive
+        three ladders — years for the library, months for a year-sized view, and
+        days for a month-sized one — and the rail never disappears just because
+        the album is narrow.
+        """
+
+        model = self.model()
+        if model is None:
+            return [], "year"
+
+        years = self._safe_spans(model, "year_spans")
+        months = self._safe_spans(model, "month_spans")
+        if not years and not months:
+            # Models that predate the month/day providers still expose year starts.
+            years = [
+                (int(year), int(row), 1)
+                for year, row in self._safe_spans(model, "year_start_rows")
+            ]
+
+        year_count = len({int(span[0]) for span in years})
+        month_count = len({(int(span[0]), int(span[1])) for span in months})
+
+        if year_count >= 2 and month_count > 2:
+            return self._year_labelled(years), "year"
+        if month_count >= 3:
+            return self._month_labelled(months), "month"
+
+        # Only a view this narrow needs the finer day aggregate, so the library
+        # and year-sized albums never pay for it.
+        days = self._safe_spans(model, "day_spans")
+        if len(days) >= 2:
+            return self._day_labelled(days), "day"
+        if year_count >= 2:
+            return self._year_labelled(years), "year"
+        return [], "year"
+
+    @staticmethod
+    def _safe_spans(model: object, name: str) -> list:
+        provider = getattr(model, name, None)
+        if not callable(provider):
+            return []
+        try:
+            return list(provider())
+        except Exception:
+            return []
+
+    @staticmethod
+    def _year_labelled(years: list) -> list[tuple[int, int, int, str]]:
+        return [
+            (int(year), int(row), int(count), str(int(year)))
+            for year, row, count in years
+        ]
+
+    @staticmethod
+    def _month_labelled(months: list) -> list[tuple[int, int, int, str]]:
+        spans: list[tuple[int, int, int, str]] = []
+        for year, month, row, count in months:
+            year = int(year)
+            month = int(month)
+            if not 1 <= month <= 12:
+                continue
+            label = tr(
+                "timeline.month_label",
+                month=month,
+                abbr=calendar.month_abbr[month],
+            )
+            spans.append((year * 100 + month, int(row), int(count), label))
+        return spans
+
+    @staticmethod
+    def _day_labelled(days: list) -> list[tuple[int, int, int, str]]:
+        spans: list[tuple[int, int, int, str]] = []
+        for year, month, day, row, count in days:
+            year = int(year)
+            month = int(month)
+            day = int(day)
+            label = tr("timeline.day_label", month=month, day=day)
+            spans.append((year * 10000 + month * 100 + day, int(row), int(count), label))
+        return spans
 
     def _apply_timeline_margins(self) -> None:
         """Reserve room for the rail so it never touches the rightmost column."""
@@ -389,19 +462,12 @@ class GalleryTimelineMixin:
             return
 
         created_at = index.data(Roles.DT)
-        year = None
-        if hasattr(created_at, "year"):
-            year = int(created_at.year)
-        elif isinstance(created_at, str) and len(created_at) >= 4:
-            try:
-                year = int(created_at[0:4])
-            except ValueError:
-                year = None
+        year, month, day = self._date_parts(created_at)
 
         scrubber = getattr(self, "_timeline_scrubber", None)
         if scrubber is None:
             return
-        scrubber.set_active_year(year)
+        scrubber.set_active_for_date(year, month, day)
         # Park the position dot at the row shown at the top of the grid, unless a
         # drag is in progress: then the dot belongs to the pointer position and the
         # grid is still loading its windows.
@@ -418,6 +484,30 @@ class GalleryTimelineMixin:
             if text:
                 self._show_date_badge(text)
                 self._date_badge_timer.start()
+
+    @staticmethod
+    def _date_parts(created_at: object) -> tuple[int | None, int | None, int | None]:
+        """Return ``(year, month, day)`` for a cached date value or role string."""
+
+        if hasattr(created_at, "year"):
+            try:
+                return (
+                    int(created_at.year),
+                    int(created_at.month),
+                    int(created_at.day),
+                )
+            except (AttributeError, TypeError, ValueError):
+                return None, None, None
+        if isinstance(created_at, str) and len(created_at) >= 10:
+            try:
+                return (
+                    int(created_at[0:4]),
+                    int(created_at[5:7]),
+                    int(created_at[8:10]),
+                )
+            except ValueError:
+                return None, None, None
+        return None, None, None
 
     @staticmethod
     def _format_timeline_date(created_at: object) -> str:

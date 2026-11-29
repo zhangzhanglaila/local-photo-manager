@@ -81,6 +81,8 @@ _ZH: dict[str, str] = {
     # -- Timeline rail --
     "timeline.day_format": "{year}年{month:02d}月{day:02d}日",
     "timeline.month_format": "{year}年{month:02d}月",
+    "timeline.month_label": "{month}月",
+    "timeline.day_label": "{month}/{day}",
 
     # -- Startup --
     "startup.starting": "正在启动…",
@@ -692,6 +694,8 @@ _EN: dict[str, str] = {
     # -- Timeline rail --
     "timeline.day_format": "{month:02d}/{day:02d}/{year}",
     "timeline.month_format": "{month:02d}/{year}",
+    "timeline.month_label": "{abbr}",
+    "timeline.day_label": "{month}/{day}",
 
     # -- Startup --
     "startup.starting": "Starting…",

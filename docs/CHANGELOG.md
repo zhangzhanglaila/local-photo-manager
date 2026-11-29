@@ -29,11 +29,48 @@ into the photo folder.*
   queues missing rows through `request_row()`; they repaint via `row_changed`.
 - One wheel notch travels half as far (`WHEEL_STEP_RATIO = 0.5`, ~1.4 rows).
 
+### Timeline rail
+
+- The rail is now adaptive instead of year-only. A whole library still uses year
+  labels; a year-sized view uses months; an ordinary one-month album uses day
+  labels. Previously an album whose photos all fell in one year got no rail at
+  all (`set_spans` hid it below two years), so only the library root had a
+  timeline and albums showed just the floating date pill.
+- Month and day spans reuse the existing cached aggregate; day buckets are one
+  extra `GROUP BY substr(dt, 1, 10)` and are only requested when the view is
+  narrower than three months, so wide views pay nothing.
+- Dense ladders skip labels that would overlap (ticks stay), and the active span
+  follows the top visible row at the rail's current unit.
+
+### Index scanning
+
+- Incremental scans now compare the file’s `mtime_ns` (new column) instead of
+  the capture timestamp in `ts`. Videos exported from a phone keep the original
+  creation date while their copy mtime differs, so 3,670 files in a 13,826-file
+  library were treated as changed on every launch and re-probed with ffprobe —
+  about eight minutes of CPU/IO per start. Legacy rows are accepted on a size
+  match and backfilled with their mtime, so the first scan after upgrading does
+  not re-extract everything.
+
+### Long-press preview
+
+- A visible long-press preview now registers foreground viewing, so face and OCR
+  scans pause while the popup plays instead of competing with it.
+- The container-rotation probe is warmed from a background thread on mouse
+  press. Opening the popup used to run `ffprobe` on the GUI thread on a cold
+  cache (~100 ms); the hold threshold now gives the probe time to finish.
+
 ### Background AI scans
 
-- Face and OCR inference are bounded to 4 intra-op threads (1 inter-op,
+- Face and OCR inference are bounded to 2 intra-op threads (1 inter-op,
   `IPHOTO_FACE_THREADS` overrides). InsightFace and RapidOCR both defaulted to
   one thread per core, so a single automatic scan saturated the machine.
+- The face scan’s ONNX sessions now actually receive those bounds. InsightFace’s
+  `model_zoo.get_model()` drops `sess_options` when it builds each
+  `ModelRouter`, so the limit only reached OpenCV/BLAS and every inference still
+  opened one thread per core. The router is wrapped instead: one inference on a
+  24-core machine went from 23.8 CPU-seconds / 14 cores to 2.8 / 1.9 cores (and
+  finished slightly faster).
 - Both scans step aside while the user is viewing media: photo detail, grid
   scrolling and video playback register "foreground viewing" and pause them.
 - The background-task popup now mirrors the real worker lifecycle: a scan is
