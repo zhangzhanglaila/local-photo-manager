@@ -158,9 +158,11 @@ def test_people_card_menu_contains_new_group(qapp: QApplication) -> None:
     menu = widget._build_card_menu(widget._summaries[0])
     action_texts = [action.text() for action in menu.actions()]
 
-    assert "New Group" in action_texts
-    assert "Hide" in action_texts
-    assert action_texts.index("New Group") < action_texts.index("Merge Into...")
+    assert tr("people.new_group") in action_texts
+    assert tr("people.hide") in action_texts
+    assert action_texts.index(tr("people.new_group")) < action_texts.index(
+        tr("people.merge_into")
+    )
 
 
 def test_people_card_menu_shows_unhide_for_hidden_person(qapp: QApplication) -> None:
@@ -169,7 +171,7 @@ def test_people_card_menu_shows_unhide_for_hidden_person(qapp: QApplication) -> 
 
     menu = widget._build_card_menu(summary)
 
-    assert "Unhide" in [action.text() for action in menu.actions()]
+    assert tr("people.unhide") in [action.text() for action in menu.actions()]
 
 
 def test_people_card_requests_thumbnail_artwork_immediately(
@@ -535,7 +537,7 @@ def test_status_message_updates_without_reloading_cards(qapp: QApplication) -> N
     widget.set_status_message("Scanning...")
 
     assert widget._board.visible_cards()[0] is original_card
-    assert "Click a cluster or group card" in widget._message.text()
+    assert widget._message.text() == tr("people.hint")
 
 
 def test_set_library_root_keeps_the_injected_people_service(
@@ -571,7 +573,7 @@ def test_person_menu_shows_pin_action_when_pinned_service_is_available(
 
     menu = widget._build_card_menu(summary)
 
-    assert "Pin" in [action.text() for action in menu.actions()]
+    assert tr("people.pin") in [action.text() for action in menu.actions()]
 
 
 def test_pin_unnamed_person_prompts_for_name_and_persists_pin(
@@ -622,7 +624,7 @@ def test_hidden_person_pin_shows_warning_and_does_not_persist(
 
     widget._toggle_person_pin(summary)
 
-    assert warnings == ["Pinned is blocked."]
+    assert warnings == [tr("people.pin_hidden_blocked")]
     assert pinned_service.items_for_library(tmp_path) == []
 
 
@@ -640,7 +642,7 @@ def test_group_menu_contains_disband_action(qapp: QApplication) -> None:
 
     menu = widget._build_group_menu(summary)
 
-    assert "Disband Group" in [action.text() for action in menu.actions()]
+    assert tr("people.disband_group") in [action.text() for action in menu.actions()]
 
 
 def test_merge_person_shows_warning_when_hidden_state_differs(
@@ -889,4 +891,4 @@ def test_pin_unnamed_group_uses_generated_sidebar_label(tmp_path: Path, qapp: QA
     pinned = pinned_service.items_for_library(tmp_path)
     assert len(pinned) == 1
     assert pinned[0].kind == "group"
-    assert pinned[0].label == "Group 1"
+    assert pinned[0].label == tr("people.group_default_label", index=1)

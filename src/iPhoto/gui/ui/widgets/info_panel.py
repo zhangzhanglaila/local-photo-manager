@@ -213,11 +213,20 @@ class _FaceAvatarWidget(QLabel):
         return menu
 
     def _menu_action_labels(self) -> tuple[str, str, tuple[str, str]]:
-        return ("Delete", self._not_this_label(), ("Choose Someone Else…", "New Person…"))
+        return (
+            tr("people.delete_face"),
+            self._not_this_label(),
+            (
+                tr("people.choose_someone_else"),
+                f"{tr('people.new_person')}…",
+            ),
+        )
 
     def _not_this_label(self) -> str:
         display_name = str(self._annotation.display_name or "").strip()
-        return f"Not {display_name}" if display_name else "Not This Person"
+        if display_name:
+            return tr("people.not_this_person", name=display_name)
+        return tr("people.not_this_person_unknown")
 
     def _prompt_choose_person(self) -> None:
         options = [
@@ -250,7 +259,10 @@ class _FaceAvatarWidget(QLabel):
         from .input_dialog import prompt_text
 
         text, accepted = prompt_text(
-            host, title="New Person", label="Person name:", placeholder="姓名"
+            host,
+            title=tr("people.new_person"),
+            label=tr("people.person_name_label"),
+            placeholder=tr("people.person_name_placeholder"),
         )
         if not accepted:
             return
@@ -288,8 +300,12 @@ class _FaceAvatarWidget(QLabel):
 
 
 def _person_choice_label(summary: PersonSummary) -> str:
-    display_name = str(summary.name or "").strip() or "Unnamed"
-    return f"{display_name} ({summary.asset_count}张)"
+    display_name = str(summary.name or "").strip() or tr("people.unnamed")
+    return tr(
+        "people.choice_label",
+        name=display_name,
+        count=summary.asset_count,
+    )
 
 
 class InfoPanel(
@@ -365,7 +381,7 @@ class InfoPanel(
         title_layout.setContentsMargins(16, 10, 12, 6)
         title_layout.setSpacing(8)
 
-        self._title_label = QLabel("Info", self._title_bar)
+        self._title_label = QLabel(tr("info.title"), self._title_bar)
         self._title_label.setObjectName("infoPanelTitleLabel")
         self._title_label.setAlignment(
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,

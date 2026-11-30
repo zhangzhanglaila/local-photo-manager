@@ -122,6 +122,22 @@ into the photo folder.*
   retries the query and falls back to a bounded `LIKE` scan, with the same
   behavior for English substrings and punctuation-safe queries.
 
+### Localisation
+
+- The People page is fully translated. Its title, section headings, empty and
+  scanning states, refresh button, card menus (rename, new group, hide/unhide,
+  pin, merge), group menus, merge/hide/dissolve dialogs and the Info panel's face
+  menu were hard-coded English even with the UI in Chinese; every string now goes
+  through `tr()` and the page re-applies the language on `languageChanged`
+  without a reload.
+- Card captions repaint on a language switch, so the unnamed-card fallback reads
+  “N 张照片” in Chinese instead of “N photos”.
+- Unnamed face chips and generated group labels follow the UI language too
+  (“未命名”, “群组 1”), and a previously created “Group 2” still bumps the next
+  default label to 3.
+- The Info panel's person picker no longer mixes a hard-coded English “Unnamed”
+  with a hard-coded Chinese “(N张)” in the same label.
+
 ### Correctness fixes found by the failing tests
 
 - Rescans of the library root never pruned stale rows: `compute_album_path()`

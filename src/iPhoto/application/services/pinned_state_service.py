@@ -10,7 +10,8 @@ from typing import Protocol
 
 from iPhoto.application.ports import PinnedStateRepositoryPort
 
-_GROUP_LABEL_RE = re.compile(r"^Group (\d+)$")
+_GROUP_LABEL_RE = re.compile(r"^\D*?(\d+)$")
+_DEFAULT_GROUP_LABEL = "Group {index}"
 
 
 class PinnedPeopleEntityResolverPort(Protocol):
@@ -183,7 +184,17 @@ class PinnedSidebarStateService:
         self._persist(payload)
         return True
 
-    def next_group_label(self, library_root: Path | None) -> str:
+    def next_group_label(
+        self,
+        library_root: Path | None,
+        *,
+        template: str = _DEFAULT_GROUP_LABEL,
+    ) -> str:
+        """Return the next default label for a newly pinned group.
+
+        ``template`` lets the presentation layer localise the default name while
+        grouping still numbers labels created with an earlier language.
+        """
         next_index = 1
         for item in self.items_for_library(library_root):
             if item.kind != "group":
@@ -192,7 +203,7 @@ class PinnedSidebarStateService:
             if match is None:
                 continue
             next_index = max(next_index, int(match.group(1)) + 1)
-        return f"Group {next_index}"
+        return template.format(index=next_index)
 
     def prune_missing_album(
         self,

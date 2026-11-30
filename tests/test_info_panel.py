@@ -577,9 +577,12 @@ def test_info_panel_face_avatar_context_menu_labels_and_submenu(qapp: QApplicati
     avatar = panel._face_layout.itemAt(0).widget()
     assert avatar is not None
     delete_label, not_this_label, submenu_labels = avatar._menu_action_labels()
-    assert delete_label == "Delete"
-    assert not_this_label == "Not Alice"
-    assert submenu_labels == ("Choose Someone Else…", "New Person…")
+    assert delete_label == tr("people.delete_face")
+    assert not_this_label == tr("people.not_this_person", name="Alice")
+    assert submenu_labels == (
+        tr("people.choose_someone_else"),
+        f"{tr('people.new_person')}…",
+    )
     panel.close()
 
 
@@ -607,7 +610,7 @@ def test_info_panel_face_avatar_context_menu_uses_fallback_name_when_unnamed(
 
     avatar = panel._face_layout.itemAt(0).widget()
     assert avatar is not None
-    assert avatar._menu_action_labels()[1] == "Not This Person"
+    assert avatar._menu_action_labels()[1] == tr("people.not_this_person_unknown")
     panel.close()
 
 

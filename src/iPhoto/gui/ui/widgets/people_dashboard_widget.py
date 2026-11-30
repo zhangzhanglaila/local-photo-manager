@@ -121,6 +121,7 @@ class PeopleDashboardWidget(QWidget):
         self._pending_card_population = False
         self._current_library_root: Path | None = None
         self._show_hidden_people = False
+        self._pending_faces = 0
         self._load_signals = _PeopleDashboardLoaderSignals()
         self._load_signals.loaded.connect(self._on_load_completed)
         self._load_pool = QThreadPool.globalInstance()
@@ -136,11 +137,11 @@ class PeopleDashboardWidget(QWidget):
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
 
-        self._title = QLabel("People")
+        self._title = QLabel(tr("people.title"))
         self._title.setStyleSheet("color: #111111; font-size: 18px; font-weight: 700;")
 
         self._refresh_button = QToolButton()
-        self._refresh_button.setText("Refresh")
+        self._refresh_button.setText(tr("people.refresh"))
         self._refresh_button.setAutoRaise(True)
         self._refresh_button.setStyleSheet("""
             QToolButton {
@@ -199,7 +200,7 @@ class PeopleDashboardWidget(QWidget):
         groups_layout.setContentsMargins(0, 0, 0, 0)
         groups_layout.setSpacing(10)
 
-        self._groups_title = QLabel("Groups")
+        self._groups_title = QLabel(tr("people.groups"))
         self._groups_title.setStyleSheet("color: #111111; font-size: 18px; font-weight: 800;")
         groups_layout.addWidget(self._groups_title)
 
@@ -214,7 +215,7 @@ class PeopleDashboardWidget(QWidget):
         groups_layout.addWidget(self._groups_host)
         self._content_layout.addWidget(self._groups_section)
 
-        self._people_title = QLabel("People & Pets")
+        self._people_title = QLabel(tr("people.people_and_pets"))
         self._people_title.setStyleSheet("color: #111111; font-size: 18px; font-weight: 800;")
         self._content_layout.addWidget(self._people_title)
 
@@ -270,6 +271,37 @@ class PeopleDashboardWidget(QWidget):
         self._status_message = message or None
         self._update_status_labels()
 
+    def retranslate(self) -> None:
+        """Re-apply the current language to this page's static and state text."""
+
+        self._title.setText(tr("people.title"))
+        self._refresh_button.setText(tr("people.refresh"))
+        self._groups_title.setText(tr("people.groups"))
+        self._people_title.setText(tr("people.people_and_pets"))
+        # Card captions are painted, not Qt labels, so they need a repaint to
+        # pick up the new language (e.g. the "<count> photos" fallback).
+        self._board.update()
+        self._groups_board.update()
+
+        if self._summaries:
+            self._message.setText(tr("people.hint"))
+            return
+        if self._loading:
+            self._message.setText(tr("people.loading"))
+            self._empty.setText(tr("people.loading"))
+            return
+        if self._service.library_root() is None:
+            self._message.setText(tr("people.bind_library"))
+            self._empty.setText(tr("people.empty_unbound"))
+            return
+        if self._status_message:
+            self._message.setText(self._status_message)
+            self._empty.setText(self._status_message)
+            return
+        body = tr("people.scanning") if self._pending_faces > 0 else tr("people.empty")
+        self._message.setText(body)
+        self._empty.setText(body)
+
     def schedule_index_refresh(self) -> None:
         self._index_version += 1
         if not self.isVisible():
@@ -288,15 +320,15 @@ class PeopleDashboardWidget(QWidget):
         if library_root is None:
             self._loading = False
             self._loaded_index_version = index_version
-            self._message.setText("Bind a Basic Library to see People clusters.")
-            self._empty.setText("People appears here after a library is bound and scanned.")
+            self._message.setText(tr("people.bind_library"))
+            self._empty.setText(tr("people.empty_unbound"))
             self._empty.show()
             self._scroll.hide()
             return
 
         if not preserve_content or (not self._summaries and not self._groups):
-            self._message.setText("Loading People dashboard…")
-            self._empty.setText("Loading People dashboard…")
+            self._message.setText(tr("people.loading"))
+            self._empty.setText(tr("people.loading"))
             self._empty.show()
             self._scroll.hide()
 
@@ -325,12 +357,13 @@ class PeopleDashboardWidget(QWidget):
         self._loading = False
         if not is_bound:
             self._loaded_index_version = index_version
-            self._message.setText("Bind a Basic Library to see People clusters.")
-            self._empty.setText("People appears here after a library is bound and scanned.")
+            self._message.setText(tr("people.bind_library"))
+            self._empty.setText(tr("people.empty_unbound"))
             self._empty.show()
             self._scroll.hide()
             return
 
+        self._pending_faces = int(pending)
         next_summaries = list(summaries)
         next_groups = list(groups)
         cards_changed = next_summaries != self._summaries or next_groups != self._groups
@@ -341,10 +374,7 @@ class PeopleDashboardWidget(QWidget):
         status_text = status_message if status_message else self._status_message
 
         if self._summaries:
-            self._message.setText(
-                "Click a cluster or group card to open matching assets, "
-                "or drag cards close together to merge clusters."
-            )
+            self._message.setText(tr("people.hint"))
             self._empty.hide()
             self._scroll.show()
             if cards_changed:
@@ -358,9 +388,9 @@ class PeopleDashboardWidget(QWidget):
         if status_text:
             body = status_text
         elif pending > 0:
-            body = "Scanning faces in the background. This page will fill in as clusters are ready."
+            body = tr("people.scanning")
         else:
-            body = "No People clusters yet. Run a scan to build face groups."
+            body = tr("people.empty")
         self._message.setText(body)
         self._empty.setText(body)
         self._empty.show()
@@ -460,28 +490,28 @@ class PeopleDashboardWidget(QWidget):
             action_specs=[
                 MenuActionSpec(
                     action_id="rename_person",
-                    label="Rename" if summary.name else "Name This Person",
+                    label=tr("people.rename") if summary.name else tr("people.name_this_person"),
                     on_trigger=lambda _ctx: self._rename_person(summary),
                 ),
                 MenuActionSpec(
                     action_id="new_group",
-                    label="New Group",
+                    label=tr("people.new_group"),
                     on_trigger=lambda _ctx: self._open_group_dialog(summary.person_id),
                 ),
                 MenuActionSpec(
                     action_id="toggle_hidden",
-                    label="Unhide" if summary.is_hidden else "Hide",
+                    label=tr("people.unhide") if summary.is_hidden else tr("people.hide"),
                     on_trigger=lambda _ctx: self._toggle_person_hidden(summary),
                 ),
                 MenuActionSpec(
                     action_id="toggle_pin",
-                    label="Unpin" if self._is_person_pinned(summary.person_id) else "Pin",
+                    label=tr("people.unpin") if self._is_person_pinned(summary.person_id) else tr("people.pin"),
                     on_trigger=lambda _ctx: self._toggle_person_pin(summary),
                     is_enabled=lambda _ctx: self._pin_actions_available(),
                 ),
                 MenuActionSpec(
                     action_id="merge",
-                    label="Merge Into...",
+                    label=tr("people.merge_into"),
                     on_trigger=lambda _ctx: self._merge_person(summary),
                     is_enabled=lambda _ctx: merge_enabled,
                     separator_before=True,
@@ -506,13 +536,13 @@ class PeopleDashboardWidget(QWidget):
             action_specs=[
                 MenuActionSpec(
                     action_id="toggle_group_pin",
-                    label="Unpin" if self._is_group_pinned(summary.group_id) else "Pin",
+                    label=tr("people.unpin") if self._is_group_pinned(summary.group_id) else tr("people.pin"),
                     on_trigger=lambda _ctx: self._toggle_group_pin(summary),
                     is_enabled=lambda _ctx: self._pin_actions_available(),
                 ),
                 MenuActionSpec(
                     action_id="disband_group",
-                    label="Disband Group",
+                    label=tr("people.disband_group"),
                     on_trigger=lambda _ctx: self._disband_group(summary),
                     separator_before=True,
                 ),
@@ -524,9 +554,9 @@ class PeopleDashboardWidget(QWidget):
     def _rename_person(self, summary: PersonSummary) -> None:
         from .input_dialog import prompt_text
 
-        title = "Rename Person" if summary.name else "Name This Person"
+        title = tr("people.rename_person") if summary.name else tr("people.name_this_person")
         text, accepted = prompt_text(
-            self, title=title, label="Name:", text=summary.name or ""
+            self, title=title, label=tr("people.name_label"), text=summary.name or ""
         )
         if not accepted:
             return
@@ -549,7 +579,7 @@ class PeopleDashboardWidget(QWidget):
 
         block_reason = self._service.pin_block_reason(summary.person_id)
         if block_reason:
-            dialogs.show_warning(self, block_reason)
+            dialogs.show_warning(self, tr("people.pin_hidden_blocked"))
             return
 
         label = str(summary.name or "").strip()
@@ -593,7 +623,10 @@ class PeopleDashboardWidget(QWidget):
 
         label = str(summary.name or "").strip()
         if not label:
-            label = self._pinned_service.next_group_label(library_root)
+            label = self._pinned_service.next_group_label(
+                library_root,
+                template=tr("people.group_default_label"),
+            )
         self._pinned_service.pin_group(
             summary.group_id,
             label,
@@ -758,9 +791,9 @@ class PeopleDashboardWidget(QWidget):
     def _prompt_required_person_name(self, summary: PersonSummary) -> str | None:
         from .input_dialog import prompt_text
 
-        title = "Name This Person"
+        title = tr("people.name_this_person")
         text, accepted = prompt_text(
-            self, title=title, label="Name:", text=summary.name or ""
+            self, title=title, label=tr("people.name_label"), text=summary.name or ""
         )
         if not accepted:
             return None
@@ -773,10 +806,7 @@ class PeopleDashboardWidget(QWidget):
     def _update_status_labels(self) -> None:
         if self._summaries:
             if not self._loading:
-                self._message.setText(
-                    "Click a cluster or group card to open matching assets, "
-                    "or drag cards close together to merge clusters."
-                )
+                self._message.setText(tr("people.hint"))
             return
         if self._status_message:
             self._message.setText(self._status_message)

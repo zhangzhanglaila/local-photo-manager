@@ -101,8 +101,13 @@ class PinnedItemsService(QObject):
             self._state.unpin(kind=kind, item_id=item_id, library_root=library_root)
         )
 
-    def next_group_label(self, library_root: Path | None) -> str:
-        return self._state.next_group_label(library_root)
+    def next_group_label(
+        self,
+        library_root: Path | None,
+        *,
+        template: str = "Group {index}",
+    ) -> str:
+        return self._state.next_group_label(library_root, template=template)
 
     def prune_missing_album(self, album_path: Path, *, library_root: Path | None) -> None:
         self._emit_if_changed(

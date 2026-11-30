@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QGraphicsDropShadowEffect, QWidget
 
 from iPhoto.people.records import PeopleGroupSummary, PersonSummary
 from iPhoto.people.image_utils import load_image_rgb
+from ....i18n import tr
 
 from .people_dashboard_shared import (
     CARD_HEIGHT,
@@ -183,7 +184,7 @@ class PeopleCard(QWidget):
     def _paint_bottom_overlay(self, painter: QPainter, card_rect: QRectF) -> None:
         display_name = self.display_name()
         if not display_name:
-            display_name = f"{self.summary.asset_count} 张照片"
+            display_name = f"{self.summary.asset_count} {tr('people.photos')}"
 
         gradient = QLinearGradient(
             card_rect.left(), card_rect.bottom() - 82, card_rect.left(), card_rect.bottom()

@@ -14,6 +14,7 @@ from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from iPhoto.gui.ui.widgets.face_name_overlay import FaceNameOverlayWidget
+from iPhoto.i18n import tr
 from iPhoto.people.repository import AssetFaceAnnotation
 
 
@@ -121,7 +122,7 @@ def test_face_name_overlay_shows_fallback_and_clamps_label(qapp) -> None:
     viewer.viewTransformChanged.emit()
 
     chip = overlay._states["face-1"].chip
-    assert chip.text() == "unnamed"
+    assert chip.text() == tr("people.unnamed_face")
     assert chip.cursor().shape() == Qt.CursorShape.IBeamCursor
     assert chip.geometry().right() <= viewer.geometry().right()
     assert chip.geometry().bottom() <= viewer.geometry().bottom()
@@ -169,7 +170,7 @@ def test_face_name_overlay_commits_entered_name(qapp, entered_text: str, expecte
     qapp.processEvents()
 
     assert _spy_records(spy) == [["person-1", expected_name]]
-    assert overlay._states["face-1"].chip.text() == (expected_name or "unnamed")
+    assert overlay._states["face-1"].chip.text() == (expected_name or tr("people.unnamed_face"))
 
 
 def test_face_name_overlay_escape_and_focus_loss_cancel_edit(qapp) -> None:

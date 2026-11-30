@@ -11,8 +11,8 @@ from PySide6.QtWidgets import QCompleter, QLabel, QLineEdit, QListView, QToolTip
 
 from iPhoto.people.records import PersonSummary
 from iPhoto.people.records import AssetFaceAnnotation
+from ....i18n import tr
 
-_FALLBACK_FACE_NAME = "unnamed"
 _LABEL_MARGIN_X = 10
 _LABEL_MARGIN_Y = 4
 _LABEL_GAP = 8
@@ -273,7 +273,7 @@ class FaceNameOverlayWidget(QWidget):
         self._ensure_manual_editor()
         if self._manual_editor is not None:
             self._manual_editor.clear()
-            self._manual_editor.setPlaceholderText("Click to Name")
+            self._manual_editor.setPlaceholderText(tr("people.click_to_name"))
             self._manual_editor.reset_closing_state()
             self._manual_editor.show()
         self._relayout()
@@ -467,7 +467,9 @@ class FaceNameOverlayWidget(QWidget):
 
     def _display_name(self, annotation: AssetFaceAnnotation) -> str:
         name = annotation.display_name
-        return name.strip() if isinstance(name, str) and name.strip() else _FALLBACK_FACE_NAME
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        return tr("people.unnamed_face")
 
     def _sync_child_visibility(self) -> None:
         viewer_ready = self._viewer_has_image_content()
@@ -727,7 +729,7 @@ class FaceNameOverlayWidget(QWidget):
         if self._manual_editor is None:
             editor = _FaceNameEditor(self.parentWidget() or self)
             editor.set_name_suggestions(self._name_suggestions)
-            editor.setPlaceholderText("Click to Name")
+            editor.setPlaceholderText(tr("people.click_to_name"))
             editor.commitRequested.connect(self._submit_manual_face)
             editor.cancelRequested.connect(self.clear_manual_face_draft)
             self._manual_editor = editor
