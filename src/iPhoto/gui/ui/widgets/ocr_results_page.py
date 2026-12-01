@@ -5,9 +5,12 @@ arrow returns to 设置 → 智能, while the left list shows the photo thumbnai
 the right pane shows every recognized line for the selected photo.
 
 The photo list is virtualised: a ``QListView`` paints only the visible rows and
-the model fetches 200-photo pages as the user scrolls, so a library with tens of
-thousands of OCR results stays browsable without building one widget (and one
-thumbnail) per photo.
+the model fetches 200-photo pages. While the page is open it keeps pulling the
+remaining pages in the background so the header count reaches the real total
+(“6,785 / 6,785”) instead of stopping at the first 200; thumbnails stay lazy, so
+opening a library with tens of thousands of OCR results still only costs the
+text rows, not one widget and one pixmap per photo. Past
+``OCR_AUTO_LOAD_LIMIT`` rows the browser falls back to loading on scroll.
 """
 
 from __future__ import annotations
@@ -50,8 +53,17 @@ from .image_viewer import ImageViewer
 from .spinner import Spinner
 
 #: Photos fetched per page. The view asks for the next page when the scroll
-#: bar approaches the end, so only this many rows are ever materialised at once.
+#: bar approaches the end, and the open page also pulls pages on its own.
 OCR_RESULTS_PAGE_SIZE = 200
+
+#: Stop preloading rows past this point; a gigantic table keeps the on-demand
+#: behaviour instead of materialising every text row in memory.
+OCR_AUTO_LOAD_LIMIT = 50_000
+
+#: A page query can hit the OCR database while a scan is writing. Retry a few
+#: times before giving up, so one busy moment does not leave the list half-loaded.
+_MAX_LOAD_RETRIES = 3
+_LOAD_RETRY_MS = 1500
 
 #: Thumbnails are requested for visible rows only and cached under a small
 #: bound; the list must not pin tens of thousands of 82×82 pixmaps.
@@ -310,6 +322,7 @@ class OcrResultsPage(QWidget):
         self._closed = False
         self._generation = 0
         self._worker = None
+        self._load_retries = 0
         self._thumbs: ThumbnailLoader | None = None
         self._pending_thumbnails: set[str] = set()
         self._preview_token = 0
@@ -478,6 +491,7 @@ class OcrResultsPage(QWidget):
             return
         self._generation += 1
         self._worker = None
+        self._load_retries = 0
         self._pending_thumbnails.clear()
         self._preview_token += 1
         self._preview_timer.stop()
@@ -537,6 +551,7 @@ class OcrResultsPage(QWidget):
         if self._closed or generation != self._generation:
             return
         self._worker = None
+        self._load_retries = 0
         self._model.add_page(assets, total)
         if offset == 0 and not assets:
             self._splitter.hide()
@@ -569,12 +584,46 @@ class OcrResultsPage(QWidget):
             self._splitter.hide()
             self._show_message(tr("ocr.results.failed", message=message))
             self.count_label.setText("")
+            return
+        # A scan writing to the OCR database can lock it for a moment. Retry the
+        # next page instead of leaving the header stuck at "200 / 6,785".
+        if self._closed or self.isHidden() or self._load_retries >= _MAX_LOAD_RETRIES:
+            return
+        self._load_retries += 1
+        QTimer.singleShot(_LOAD_RETRY_MS, self._auto_load_next)
 
     def _after_page_loaded(self) -> None:
         if self._closed:
             return
         self._request_visible_thumbnails()
         self._maybe_fetch_more()
+        self._schedule_auto_load()
+
+    def _schedule_auto_load(self) -> None:
+        """Pull the next page while the browser is open.
+
+        Paging on scroll alone left the header at “显示 200 / 6,785 张照片” until
+        the user dragged the scrollbar, which reads as “only 200 photos have
+        text”. The list stays virtualised (only visible rows paint), so
+        completing it in the background is cheap; each page is still fetched by
+        the same off-thread worker, one at a time.
+        """
+
+        if self._closed or self.isHidden():
+            return
+        if self._model.loaded_count() >= OCR_AUTO_LOAD_LIMIT:
+            return
+        if not self._model.canFetchMore(QModelIndex()):
+            return
+        QTimer.singleShot(0, self._auto_load_next)
+
+    def _auto_load_next(self) -> None:
+        if self._closed or self.isHidden():
+            return
+        if self._model.loaded_count() >= OCR_AUTO_LOAD_LIMIT:
+            return
+        if self._model.canFetchMore(QModelIndex()):
+            self._model.fetchMore(QModelIndex())
 
     # ------------------------------------------------------------------
     # Scrolling and thumbnails
