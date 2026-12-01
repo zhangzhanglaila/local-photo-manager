@@ -11,11 +11,24 @@ from PySide6.QtGui import QImage
 from ....config import THUMBNAIL_SEEK_GUARD_SEC
 from ....core.color_resolver import compute_color_statistics
 from ....core.geometry import apply_geometry_and_crop
-from ....core.image_filters import apply_adjustments
 from ....io import sidecar
 from ....utils import image_loader
 from .thumbnail_compositor import composite_canvas
 from .video_frame_grabber import grab_video_frame
+
+
+def _apply_adjustments():
+    """Import the numba-backed filter stack only when a thumbnail is rendered.
+
+    ``core.image_filters`` imports ``filters.algorithms``, which loads numba and
+    scipy at module import (~0.5 s warm, much more on a cold disk). The gallery
+    used to pay that before the splash window appeared; thumbnails are rendered
+    after startup, so the import belongs here.
+    """
+
+    from ....core.image_filters import apply_adjustments
+
+    return apply_adjustments
 
 
 def render_image(abs_path: Path, size: QSize) -> Optional[QImage]:  # pragma: no cover - worker helper
@@ -34,7 +47,7 @@ def render_image(abs_path: Path, size: QSize) -> Optional[QImage]:  # pragma: no
         image = apply_geometry_and_crop(image, adjustments)
         if image is None:
             return None
-        image = apply_adjustments(image, adjustments, color_stats=stats)
+        image = _apply_adjustments()(image, adjustments, color_stats=stats)
     return composite_canvas(image, size)
 
 
@@ -70,7 +83,7 @@ def render_video(
         image = apply_geometry_and_crop(image, adjustments)
         if image is None:
             return None
-        image = apply_adjustments(image, adjustments, color_stats=stats)
+        image = _apply_adjustments()(image, adjustments, color_stats=stats)
 
     return composite_canvas(image, size)
 

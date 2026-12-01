@@ -8,14 +8,41 @@ from typing import Any, Mapping, MutableMapping
 import math
 
 import numpy as np
-try:
-    from numba import jit
-except ImportError:
-    def jit(*args, **kwargs):
-        def decorator(func):
-            return func
 
-        return decorator
+
+def jit(*args, **kwargs):
+    """Lazy ``numba.jit`` so importing this module does not load numba/scipy.
+
+    ``numba`` costs ~0.5 s on a warm start and much more on a cold disk, and it
+    drags ``scipy`` in with it. The GUI used to pay that before the splash
+    window appeared because ``sidecar`` imports this module for ``ColorStats``
+    and ``COLOR_KEYS``; the compiled function is only needed when colour
+    statistics are actually computed, so the import happens on first call.
+    """
+
+    def decorate(func, jit_args, jit_kwargs):
+        compiled: list = []
+
+        def wrapper(*call_args, **call_kwargs):
+            if not compiled:
+                try:
+                    from numba import jit as _numba_jit
+
+                    compiled.append(_numba_jit(*jit_args, **jit_kwargs)(func))
+                except Exception:  # pragma: no cover - numba is optional
+                    compiled.append(func)
+            return compiled[0](*call_args, **call_kwargs)
+
+        wrapper.__name__ = getattr(func, "__name__", "jitted")
+        wrapper.__doc__ = getattr(func, "__doc__", None)
+        wrapper.__wrapped__ = func
+        return wrapper
+
+    # Same calling conventions as ``numba.jit``: bare and parameterised.
+    if len(args) == 1 and callable(args[0]) and not kwargs:
+        return decorate(args[0], (), {})
+    return lambda func: decorate(func, args, kwargs)
+
 
 from PySide6.QtCore import Qt
 

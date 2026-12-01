@@ -1,51 +1,51 @@
-"""Reusable Qt widgets for the iPhoto GUI."""
+"""Reusable Qt widgets for the iPhoto GUI.
 
-from .album_sidebar import AlbumSidebar
-from .asset_delegate import AssetGridDelegate
-from .asset_grid import AssetGrid
-from .gallery_grid_view import GalleryGridView
-from .chrome_status_bar import ChromeStatusBar
-from .custom_title_bar import CustomTitleBar
-from .detail_page import DetailPageWidget
-from .filmstrip_view import FilmstripView
-from .image_viewer import ImageViewer
-from .edit_sidebar import EditSidebar
-from .face_name_overlay import FaceNameOverlayWidget
-from .gallery_page import GalleryPageWidget
-from .info_panel import InfoPanel
-from .information_popup import InformationPopup
-from .main_header import MainHeaderWidget
-from .player_bar import PlayerBar
-from .video_area import VideoArea
-from .video_trim_bar import VideoTrimBar
-from .preview_window import PreviewWindow
-from .photo_map_view import PhotoMapView
-from .live_badge import LiveBadge
-from .notification_toast import NotificationToast
-from .people_dashboard import PeopleDashboardWidget
+The exports are resolved on first access instead of eager imports. ``from
+iPhoto.gui.ui.widgets import ChromeStatusBar`` therefore loads only that widget,
+not the gallery, the map, the video player and the whole editing stack — which
+used to happen before the startup splash could be drawn.
+"""
 
-__all__ = [
-    "AlbumSidebar",
-    "AssetGridDelegate",
-    "AssetGrid",
-    "ChromeStatusBar",
-    "CustomTitleBar",
-    "GalleryGridView",
-    "GalleryPageWidget",
-    "FilmstripView",
-    "ImageViewer",
-    "EditSidebar",
-    "DetailPageWidget",
-    "FaceNameOverlayWidget",
-    "MainHeaderWidget",
-    "InfoPanel",
-    "InformationPopup",
-    "PlayerBar",
-    "VideoArea",
-    "VideoTrimBar",
-    "PreviewWindow",
-    "LiveBadge",
-    "PhotoMapView",
-    "NotificationToast",
-    "PeopleDashboardWidget",
-]
+from __future__ import annotations
+
+import importlib
+from typing import Any
+
+#: Public name -> module that defines it (relative to this package).
+_EXPORTS: dict[str, str] = {
+    "AlbumSidebar": ".album_sidebar",
+    "AssetGridDelegate": ".asset_delegate",
+    "AssetGrid": ".asset_grid",
+    "ChromeStatusBar": ".chrome_status_bar",
+    "CustomTitleBar": ".custom_title_bar",
+    "DetailPageWidget": ".detail_page",
+    "EditSidebar": ".edit_sidebar",
+    "FaceNameOverlayWidget": ".face_name_overlay",
+    "FilmstripView": ".filmstrip_view",
+    "GalleryGridView": ".gallery_grid_view",
+    "GalleryPageWidget": ".gallery_page",
+    "ImageViewer": ".image_viewer",
+    "InfoPanel": ".info_panel",
+    "InformationPopup": ".information_popup",
+    "LiveBadge": ".live_badge",
+    "MainHeaderWidget": ".main_header",
+    "NotificationToast": ".notification_toast",
+    "PeopleDashboardWidget": ".people_dashboard",
+    "PhotoMapView": ".photo_map_view",
+    "PlayerBar": ".player_bar",
+    "PreviewWindow": ".preview_window",
+    "VideoArea": ".video_area",
+    "VideoTrimBar": ".video_trim_bar",
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = importlib.import_module(module_name, __name__)
+    value = getattr(module, name)
+    globals()[name] = value
+    return value

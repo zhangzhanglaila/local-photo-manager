@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
 from ..palette import Edit_SIDEBAR_SUB_FONT
 from ....core.color_resolver import COLOR_KEYS, COLOR_RANGES, ColorResolver, ColorStats
 from ....core.color_resolver import compute_color_statistics
-from ....core.image_filters import apply_adjustments
 from ..models.edit_session import EditSession
 from .collapsible_section import CollapsibleSection
 from .edit_strip import BWSlider
@@ -303,6 +302,10 @@ class EditColorSection(QWidget):
             "Color_Gain_G": gain_g,
             "Color_Gain_B": gain_b,
         }
+        # Imported here so opening the edit sidebar does not load the numba
+        # filter stack (and scipy) before the startup splash is visible.
+        from ....core.image_filters import apply_adjustments
+
         return apply_adjustments(image, adjustments, color_stats=stats)
 
 

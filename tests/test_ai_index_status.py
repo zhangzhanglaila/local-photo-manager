@@ -1,4 +1,4 @@
-﻿"""AI-index progress copy is rendered from the GUI thread, in i18n text."""
+"""AI-index progress copy is rendered from the GUI thread, in i18n text."""
 
 from __future__ import annotations
 

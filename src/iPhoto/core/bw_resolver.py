@@ -8,7 +8,20 @@ from typing import Dict
 
 from PySide6.QtGui import QImage
 
-from .image_filters import apply_adjustments
+
+def _apply_adjustments():
+    """Import the filter stack lazily.
+
+    ``image_filters`` pulls in ``core.filters.algorithms``, which imports
+    ``numba`` (and ``scipy``) at module level. That is ~0.5 s warm and several
+    seconds on a cold disk; the GUI imported this module for the B&W controls
+    long before any preview is rendered, so the filter stack is fetched on the
+    first ``apply_bw_preview`` call instead.
+    """
+
+    from .image_filters import apply_adjustments
+
+    return apply_adjustments
 
 
 @dataclass(frozen=True)
@@ -153,7 +166,7 @@ def apply_bw_preview(image: QImage, params: BWParams, *, enabled: bool = True) -
         "BW_Tone": clamped.tone,
         "BW_Grain": clamped.grain,
     }
-    return apply_adjustments(image, adjustments)
+    return _apply_adjustments()(image, adjustments)
 
 
 __all__ = [

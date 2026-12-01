@@ -143,6 +143,18 @@ class NativeSplash:
         self._ready.wait(3.0)
         return self
 
+    @property
+    def is_visible(self) -> bool:
+        """Whether the Win32 window was actually created.
+
+        ``show_native_splash`` cannot report a failed ``_create_window`` through
+        an exception (the failure happens on the splash thread), so callers need
+        a way to fall back to the Qt splash instead of waiting for a window that
+        does not exist.
+        """
+
+        return bool(self._hwnd)
+
     def close(self) -> None:
         hwnd = self._hwnd
         if hwnd:

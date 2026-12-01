@@ -6,6 +6,12 @@ which looks like "the shortcut does nothing".
 
 This launcher guarantees both streams exist by pointing them at a log file next to the
 application log, then hands over to the normal entry point.
+
+The native splash is created *before* ``PySide6`` is imported: Qt's DLLs are the
+first multi-second cost on a cold boot, and the whole point of the ctypes splash
+is to give feedback while that import happens. Creating it after
+``QApplication`` (as this launcher used to) defeated that and left the screen
+empty until Qt was ready.
 """
 
 from __future__ import annotations
@@ -43,20 +49,9 @@ def main() -> int:
     except Exception:  # noqa: BLE001 - cosmetic only
         pass
 
-    from PySide6.QtWidgets import QApplication
-
-    app = QApplication(sys.argv)
-
-    # Second launch: ask the running copy to come forward and quit before any
-    # splash is drawn, so double-clicking the shortcut no longer stacks windows.
-    from iPhoto.gui.single_instance import acquire_single_instance
-
-    guard = acquire_single_instance()
-    if guard is None:
-        return 0
-
-    # A Qt splash cannot appear before PySide6 is imported, which on a cold boot takes
-    # up to a minute. Draw a plain Win32 window first (ctypes only), then swap in Qt.
+    # Feedback window first: pure ctypes, no Qt yet. On a cold boot the
+    # PySide6 import below can take several seconds; without this the user
+    # stares at an empty desktop and assumes the shortcut did nothing.
     native = None
     try:
         from iPhoto.gui.ui.widgets.native_splash import show_native_splash
@@ -65,7 +60,27 @@ def main() -> int:
     except Exception:  # noqa: BLE001 - cosmetic only
         native = None
 
-    splash = native
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication(sys.argv)
+
+    # Second launch: ask the running copy to come forward and quit before any
+    # Qt window is drawn, so double-clicking the shortcut no longer stacks
+    # windows.
+    from iPhoto.gui.single_instance import acquire_single_instance
+
+    guard = acquire_single_instance()
+    if guard is None:
+        if native is not None:
+            native.close()
+        return 0
+
+    # ``show_native_splash`` swallows failures on its own thread, so a returned
+    # object does not guarantee a window. Without this check a failed Win32
+    # window would silently cost the user the Qt fallback below.
+    splash = native if native is not None and native.is_visible else None
+    if native is not None and splash is None:
+        native.close()
     if splash is None:
         try:
             from iPhoto.gui.ui.widgets.splash_screen import SplashScreen

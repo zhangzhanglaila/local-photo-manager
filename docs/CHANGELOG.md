@@ -29,6 +29,29 @@ into the photo folder.*
   queues missing rows through `request_row()`; they repaint via `row_changed`.
 - One wheel notch travels half as far (`WHEEL_STEP_RATIO = 0.5`, ~1.4 rows).
 
+### Startup
+
+- The first feedback window no longer waits for Qt. The Win32 splash (pure
+  `ctypes`) was created *after* `import PySide6`, `QApplication` and the
+  single-instance guard, so on a cold boot the desktop stayed empty for seconds
+  even though the splash was designed to cover exactly that window. It is now
+  shown before `PySide6` is imported (a second launch shows it briefly and closes
+  it once the single-instance guard confirms the running copy; the guard itself
+  needs Qt).
+- Package `__init__` modules became lazy (PEP 562). `iPhoto.gui` eagerly imported
+  `AppFacade`, and `AppFacade` → services → `MainWindow` → every widget, so even
+  `import iPhoto.gui.single_instance` loaded the whole UI. That import dropped
+  from 2.48 s to 0.17 s; `iPhoto.gui.main` from 2.34 s to 0.21 s.
+- Removed `scipy` and `numba` from the startup path. `reverse_geocoder` (scipy)
+  is imported on the first coordinate lookup, and the numba-backed filter
+  functions are imported on the first thumbnail/preview render. `numba` alone was
+  ~0.5 s warm and several seconds cold, before the splash could appear.
+- Warm measurement on the development machine: time from process start to the
+  in-window progress overlay fell from 3.26 s to 2.62 s; the splash now appears
+  after the Python start instead of after Qt. Cold-boot time is still dominated
+  by Windows Defender scanning Qt/numpy DLLs, but that work now happens behind
+  the splash.
+
 ### Timeline rail
 
 - The rail is now adaptive instead of year-only. A whole library still uses year

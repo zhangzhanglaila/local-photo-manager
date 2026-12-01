@@ -6,14 +6,20 @@ import math
 from functools import lru_cache
 from typing import Dict, Optional
 
-import reverse_geocoder  # type: ignore[import]
-
 from .logging import get_logger
 
 
 @lru_cache(maxsize=1)
-def _geocoder() -> "reverse_geocoder.RGeocoder":
-    """Return a cached reverse geocoder instance."""
+def _geocoder():
+    """Return a cached reverse geocoder instance.
+
+    ``reverse_geocoder`` pulls in ``scipy.spatial`` (~0.8 s warm, much more on a
+    cold disk). The GUI imports this module through the library runtime before
+    the splash window exists, so the dependency is loaded on the first actual
+    coordinate lookup instead of at import time.
+    """
+
+    import reverse_geocoder  # type: ignore[import]
 
     return reverse_geocoder.RGeocoder(mode=1, verbose=False)
 

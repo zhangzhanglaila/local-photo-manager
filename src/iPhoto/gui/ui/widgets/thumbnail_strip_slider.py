@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
 )
 
-from ....core.image_filters import apply_adjustments
 from ....core.light_resolver import resolve_light_vector
 
 
@@ -285,6 +284,10 @@ class ThumbnailStripSlider(QFrame):
 
     @staticmethod
     def _generate_light_preview(image: QImage, value: float) -> QImage:
+        # Imported here so opening the edit sidebar does not load the numba
+        # filter stack (and scipy) before the startup splash is visible.
+        from ....core.image_filters import apply_adjustments
+
         adjustments = resolve_light_vector(value, None)
         return apply_adjustments(image, adjustments)
 
