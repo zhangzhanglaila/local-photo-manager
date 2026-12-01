@@ -257,6 +257,7 @@ class PeopleCard(QWidget):
             self.move(new_pos)
             self.board.check_card_proximity(self)
             self.board.update_card_order(self)
+            self.board.update_auto_scroll(self)
             event.accept()
             return
 

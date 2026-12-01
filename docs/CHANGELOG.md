@@ -167,6 +167,15 @@ into the photo folder.*
 - The Info panel's person picker no longer mixes a hard-coded English “Unnamed”
   with a hard-coded Chinese “(N张)” in the same label.
 
+### People
+
+- Dragging a card near the top or bottom of the People page now scrolls the page,
+  so a merge target that is outside the viewport can be reached. The board runs a
+  16 ms timer (up to 30 px per tick, slower near the edge), keeps the dragged
+  card under the cursor while the content moves, and stops at the list ends or
+  when the drag finishes. Previously a card could only be merged with the
+  clusters already on screen.
+
 ### Correctness fixes found by the failing tests
 
 - Rescans of the library root never pruned stale rows: `compute_album_path()`

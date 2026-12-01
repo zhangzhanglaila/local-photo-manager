@@ -222,6 +222,9 @@ class PeopleDashboardWidget(QWidget):
         self._board = PeopleBoard()
         self._board.mergeRequested.connect(self._merge_cluster_pair)
         self._board.orderChanged.connect(self._persist_cluster_order)
+        # Dragging a card near the top/bottom edge scrolls the page, otherwise
+        # a merge target outside the viewport can never be reached.
+        self._board.set_scroll_area(self._scroll)
         self._content_layout.addWidget(self._board)
         self._content_layout.addStretch(1)
         self._scroll.setWidget(self._content)

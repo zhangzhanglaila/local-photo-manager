@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractAnimation, QPoint, QParallelAnimationGroup, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QAbstractAnimation, QPoint, QParallelAnimationGroup, QTimer, Signal
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import QScrollArea, QWidget
 
 from .people_dashboard_cards import GroupCard, PeopleCard
 from .people_dashboard_shared import (
@@ -19,6 +20,41 @@ from .people_dashboard_shared import (
     _create_pos_anim,
 )
 
+#: Distance from the viewport edge that starts auto-scrolling while dragging.
+DRAG_SCROLL_MARGIN = 80
+#: Fastest auto-scroll step in pixels per tick; slower near the edge.
+DRAG_SCROLL_MAX_STEP = 30
+DRAG_SCROLL_INTERVAL_MS = 16
+
+
+def drag_scroll_step(
+    cursor_y: int,
+    viewport_height: int,
+    *,
+    margin: int = DRAG_SCROLL_MARGIN,
+    max_step: int = DRAG_SCROLL_MAX_STEP,
+) -> int:
+    """Pixels to scroll for a drag cursor at *cursor_y* inside the viewport.
+
+    Negative means "towards earlier rows" (scroll up), positive "towards later
+    rows", ``0`` means the cursor is not in an edge zone. Without this, dragging
+    a card to a row that is not currently visible was impossible: the page never
+    moved, so a merge target above or below the viewport could not be reached.
+    """
+
+    if viewport_height <= 0:
+        return 0
+    if cursor_y < 0 or cursor_y > viewport_height:
+        return 0
+    margin = max(1, min(int(margin), viewport_height // 2))
+    if cursor_y < margin:
+        depth = margin - cursor_y
+        return -min(max_step, max(6, depth))
+    if cursor_y > viewport_height - margin:
+        depth = cursor_y - (viewport_height - margin)
+        return min(max_step, max(6, depth))
+    return 0
+
 
 class PeopleBoard(QWidget):
     mergeRequested = Signal(str, str)
@@ -31,6 +67,13 @@ class PeopleBoard(QWidget):
         self.proximity_pair: tuple[PeopleCard, PeopleCard] | None = None
         self._active_anim: QParallelAnimationGroup | None = None
         self._drag_start_order: tuple[str, ...] | None = None
+        self._scroll_area: QScrollArea | None = None
+        self._drag_card: PeopleCard | None = None
+        # Continuous scrolling while the cursor rests near a viewport edge: the
+        # drag can only follow mouse-move events, so a timer has to do the work.
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setInterval(DRAG_SCROLL_INTERVAL_MS)
+        self._scroll_timer.timeout.connect(self._tick_auto_scroll)
 
         self.merge_frame = HintFrame(
             self,
@@ -68,6 +111,8 @@ class PeopleBoard(QWidget):
             card.setGraphicsEffect(None)
             card.hide()
             card.deleteLater()
+        self._stop_auto_scroll()
+        self._drag_card = None
         self.top_cards = []
         self.merge_frame.hide()
         self.proximity_pair = None
@@ -104,8 +149,55 @@ class PeopleBoard(QWidget):
             max_bottom = max(point.y() for point in positions) + CARD_HEIGHT + CANVAS_MARGIN
         self.setMinimumHeight(max_bottom)
 
+    def set_scroll_area(self, area: QScrollArea | None) -> None:
+        """Give the board the viewport it should scroll while a card is dragged."""
+
+        self._scroll_area = area
+
+    def update_auto_scroll(self, card: PeopleCard) -> None:
+        """Start, keep or stop edge scrolling for the current drag position."""
+
+        self._drag_card = card
+        if self._scroll_step() == 0:
+            self._stop_auto_scroll()
+        elif not self._scroll_timer.isActive():
+            self._scroll_timer.start()
+
+    def _stop_auto_scroll(self) -> None:
+        self._scroll_timer.stop()
+
+    def _scroll_step(self) -> int:
+        area = self._scroll_area
+        card = self._drag_card
+        if area is None or card is None or not card.is_dragging:
+            return 0
+        viewport = area.viewport()
+        cursor = viewport.mapFromGlobal(QCursor.pos())
+        return drag_scroll_step(cursor.y(), viewport.height())
+
+    def _tick_auto_scroll(self) -> None:
+        step = self._scroll_step()
+        area = self._scroll_area
+        card = self._drag_card
+        if step == 0 or area is None or card is None:
+            self._stop_auto_scroll()
+            return
+        bar = area.verticalScrollBar()
+        before = bar.value()
+        bar.setValue(before + step)
+        applied = bar.value() - before
+        if applied == 0:
+            # Reached the top/bottom of the list; nothing more to reveal.
+            self._stop_auto_scroll()
+            return
+        # The board (and every card on it) moved with the scroll. Shift the
+        # dragged card by the same amount so it stays under the cursor instead
+        # of sliding away with the content.
+        card.move(card.x(), card.y() + applied)
+        self.check_card_proximity(card)
+
     def begin_drag(self, card: PeopleCard) -> None:
-        del card
+        self._drag_card = card
         self._drag_start_order = tuple(item.person_id for item in self.visible_cards())
         if (
             self._active_anim is not None
@@ -114,6 +206,8 @@ class PeopleBoard(QWidget):
             self._active_anim.stop()
 
     def finish_drag(self, card: PeopleCard) -> None:
+        self._stop_auto_scroll()
+        self._drag_card = None
         self.check_card_proximity(card)
         should_persist_order = self.proximity_pair is None
         if self.proximity_pair is not None:

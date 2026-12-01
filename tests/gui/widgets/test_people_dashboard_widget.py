@@ -892,3 +892,66 @@ def test_pin_unnamed_group_uses_generated_sidebar_label(tmp_path: Path, qapp: QA
     assert len(pinned) == 1
     assert pinned[0].kind == "group"
     assert pinned[0].label == tr("people.group_default_label", index=1)
+
+
+def test_drag_scroll_step_only_reacts_to_the_viewport_edges() -> None:
+    from iPhoto.gui.ui.widgets.people_dashboard_board import drag_scroll_step
+
+    assert drag_scroll_step(-10, 400) == 0
+    assert drag_scroll_step(401, 400) == 0
+    assert drag_scroll_step(200, 400) == 0
+    assert drag_scroll_step(10, 400) < 0
+    assert drag_scroll_step(390, 400) > 0
+    # The closer to the edge, the faster the page scrolls.
+    assert abs(drag_scroll_step(0, 400)) >= abs(drag_scroll_step(60, 400))
+
+
+def test_dragging_near_the_bottom_scrolls_the_page_and_keeps_the_card_in_place(
+    qapp: QApplication,
+) -> None:
+    """A merge target below the viewport must be reachable by dragging."""
+
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QCursor
+    from PySide6.QtWidgets import QScrollArea
+
+    from iPhoto.gui.ui.widgets.people_dashboard_board import PeopleBoard
+
+    class _Dragged(QWidget):
+        is_dragging = True
+
+    area = QScrollArea()
+    area.resize(400, 300)
+    content = QWidget()
+    content.setMinimumHeight(3000)
+    board = PeopleBoard(content)
+    board.setMinimumHeight(3000)
+    board.set_scroll_area(area)
+    area.setWidget(content)
+    area.show()
+    qapp.processEvents()
+
+    card = _Dragged(board)
+    card.resize(20, 20)
+    card.show()
+    card.move(100, 800)
+    board._drag_card = card
+
+    area.verticalScrollBar().setValue(500)
+    QCursor.setPos(
+        area.viewport().mapToGlobal(QPoint(100, area.viewport().height() - 4))
+    )
+    before = area.verticalScrollBar().value()
+    y_before = card.y()
+
+    board.update_auto_scroll(card)
+    assert board._scroll_timer.isActive()
+
+    board._tick_auto_scroll()
+
+    after = area.verticalScrollBar().value()
+    assert after > before
+    # The board moved up with the scroll; the dragged card compensates so it
+    # stays under the cursor instead of sliding away with the content.
+    assert card.y() == y_before + (after - before)
+    area.close()
