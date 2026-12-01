@@ -239,6 +239,33 @@ def test_smooth_bar_walks_towards_its_target(qapp):
     assert bar.value() == 60
 
 
+def test_background_task_titles_follow_the_ui_language(qapp, registry):
+    """A scan outlives a language switch; its stored title must not stay stale."""
+
+    import iPhoto.i18n as i18n
+
+    registry.start("index", tr("status.task.index"), title_key="status.task.index")
+    button = TaskStatusButton(registry=registry)
+    try:
+        assert registry.task("index").resolved_title() == tr("status.task.index")
+
+        i18n.set_language("en")
+        try:
+            assert registry.task("index").resolved_title() == tr("status.task.index")
+            button.retranslate()
+            assert button._label.text().startswith(tr("status.task.index"))
+
+            button._toggle_popup()
+            row = button._popup._rows["index"]
+            assert row._title.text() == tr("status.task.index")
+        finally:
+            i18n.set_language("zh")
+    finally:
+        button._popup.hide()
+        button.close()
+        registry.clear()
+
+
 def test_scan_task_names_the_folder(qapp, registry, monkeypatch):
     """With several roots, "scanning files" must say which folder it means."""
 

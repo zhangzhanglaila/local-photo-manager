@@ -67,7 +67,11 @@ class StatusBarController(QObject):
         """Prepare the UI for a long-running scan operation."""
 
         # ⭐ 修复：无论当前状态如何，都应该允许开始扫描
-        self._background_tasks.start("scan", tr("status.task.scan"))
+        self._background_tasks.start(
+            "scan",
+            tr("status.task.scan"),
+            title_key="status.task.scan",
+        )
         self._progress_context = "scan"
         self._status_bar.setVisible(True)
         self._progress_bar.setRange(0, 0)
@@ -97,7 +101,11 @@ class StatusBarController(QObject):
         root_name = _scan_root_name(root)
         if root_name:
             self._background_tasks.update(
-                "scan", title=tr("status.task.scan_named", name=root_name), detail=str(root)
+                "scan",
+                title=tr("status.task.scan_named", name=root_name),
+                detail=str(root),
+                title_key="status.task.scan_named",
+                title_kwargs={"name": root_name},
             )
 
         if total <= 0:

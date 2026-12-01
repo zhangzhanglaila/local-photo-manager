@@ -110,7 +110,11 @@ class SearchModelDownloadWorker(QRunnable):
             download_search_model,
         )
 
-        self._tasks.start("download", tr("status.task.download"))
+        self._tasks.start(
+            "download",
+            tr("status.task.download"),
+            title_key="status.task.download",
+        )
         try:
             download_search_model(
                 self._spec,

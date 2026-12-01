@@ -158,6 +158,12 @@ into the photo folder.*
 - Unnamed face chips and generated group labels follow the UI language too
   (“未命名”, “群组 1”), and a previously created “Group 2” still bumps the next
   default label to 3.
+- The background-task entry in the bottom-right corner now follows a language
+  switch while a scan or index build is still running. Task titles used to store
+  the string translated when the task started, so switching to English left
+  “正在建立搜索索引 / 正在扫描人脸” in the pill and popup until the task ended;
+  they now keep an i18n key that is re-resolved at paint time, and the popup rows
+  (state, detail, empty text) refresh on `languageChanged`.
 - The Info panel's person picker no longer mixes a hard-coded English “Unnamed”
   with a hard-coded Chinese “(N张)” in the same label.
 

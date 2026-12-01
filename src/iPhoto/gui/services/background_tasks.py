@@ -35,6 +35,13 @@ class BackgroundTask:
     #: scan, ``done``/``failed`` are finished and only linger in the popup.
     state: str = "running"
     updated_at: float = field(default_factory=time.time)
+    #: Optional i18n key (plus format arguments) for the title/detail. A task can
+    #: outlive a language switch, so the display layer re-resolves these instead
+    #: of painting the string that was translated when the task started.
+    title_key: str | None = None
+    title_kwargs: dict = field(default_factory=dict)
+    detail_key: str | None = None
+    detail_kwargs: dict = field(default_factory=dict)
 
     @property
     def percent(self) -> int | None:
@@ -52,6 +59,24 @@ class BackgroundTask:
     def waiting(self) -> bool:
         return self.state == "waiting"
 
+    def resolved_title(self) -> str:
+        """Title in the current language, falling back to the stored string."""
+
+        if self.title_key:
+            from ...i18n import tr
+
+            return tr(self.title_key, **self.title_kwargs)
+        return self.title
+
+    def resolved_detail(self) -> str:
+        """Detail in the current language, falling back to the stored string."""
+
+        if self.detail_key:
+            from ...i18n import tr
+
+            return tr(self.detail_key, **self.detail_kwargs)
+        return self.detail
+
 
 class BackgroundTaskRegistry(QObject):
     """Observable list of background tasks."""
@@ -65,10 +90,28 @@ class BackgroundTaskRegistry(QObject):
         self.finished_ttl_s = 20.0
 
     # ------------------------------------------------------------------
-    def start(self, task_id: str, title: str, detail: str = "") -> BackgroundTask:
+    def start(
+        self,
+        task_id: str,
+        title: str,
+        detail: str = "",
+        *,
+        title_key: str | None = None,
+        title_kwargs: dict | None = None,
+        detail_key: str | None = None,
+        detail_kwargs: dict | None = None,
+    ) -> BackgroundTask:
         # A task with an empty label looked like a bare progress bar in the
         # popup, so fall back to the id rather than rendering an invisible row.
-        task = BackgroundTask(id=task_id, title=title or task_id, detail=detail)
+        task = BackgroundTask(
+            id=task_id,
+            title=title or task_id,
+            detail=detail,
+            title_key=title_key,
+            title_kwargs=dict(title_kwargs or {}),
+            detail_key=detail_key,
+            detail_kwargs=dict(detail_kwargs or {}),
+        )
         self._tasks[task_id] = task
         _LOGGER.debug("task start id=%s title=%r", task_id, task.title)
         self.changed.emit()
@@ -82,14 +125,28 @@ class BackgroundTaskRegistry(QObject):
         detail: str | None = None,
         done: int | None = None,
         total: int | None = None,
+        title_key: str | None = None,
+        title_kwargs: dict | None = None,
+        detail_key: str | None = None,
+        detail_kwargs: dict | None = None,
     ) -> None:
         task = self._tasks.get(task_id)
         if task is None:
             return
         if title is not None:
             task.title = title
+        if title_key is not None:
+            task.title_key = title_key
+            task.title_kwargs = dict(title_kwargs or {})
         if detail is not None:
             task.detail = detail
+            # A new detail string replaces any key-bound copy; otherwise the old
+            # key would keep winning in ``resolved_detail``.
+            task.detail_key = detail_key
+            task.detail_kwargs = dict(detail_kwargs or {})
+        elif detail_key is not None:
+            task.detail_key = detail_key
+            task.detail_kwargs = dict(detail_kwargs or {})
         if done is not None:
             task.done = max(0, int(done))
         if total is not None:
@@ -103,6 +160,8 @@ class BackgroundTaskRegistry(QObject):
         state: str,
         *,
         detail: str | None = None,
+        detail_key: str | None = None,
+        detail_kwargs: dict | None = None,
     ) -> None:
         """Move a task between ``running`` and ``waiting`` (or finish it).
 
@@ -118,6 +177,12 @@ class BackgroundTaskRegistry(QObject):
         task.state = state
         if detail is not None and task.detail != detail:
             task.detail = detail
+            task.detail_key = detail_key
+            task.detail_kwargs = dict(detail_kwargs or {})
+            changed = True
+        elif detail_key is not None and task.detail_key != detail_key:
+            task.detail_key = detail_key
+            task.detail_kwargs = dict(detail_kwargs or {})
             changed = True
         if changed:
             task.updated_at = time.time()

@@ -144,11 +144,11 @@ class TaskStatusButton(QWidget):
             return
         self.show()
         percent = task.percent
-        text = task.title
+        text = task.resolved_title()
         if task.waiting:
-            text = f"{task.title} · {tr('status.tasks_waiting')}"
+            text = f"{task.resolved_title()} · {tr('status.tasks_waiting')}"
         elif percent is not None:
-            text = f"{task.title} {percent}%"
+            text = f"{task.resolved_title()} {percent}%"
         self._label.setText(text)
         first = task.id != self._last_task_id
         self._last_task_id = task.id
@@ -165,6 +165,12 @@ class TaskStatusButton(QWidget):
             # finishing at the top must shrink the card upward, not leave a
             # growing empty gap between the card and the status bar.
             self._position_popup()
+
+    def retranslate(self) -> None:
+        """Re-render every task in the newly selected language."""
+
+        self._popup.retranslate()
+        self._refresh()
 
     # ------------------------------------------------------------------
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
@@ -233,6 +239,7 @@ class TaskRow(QWidget):
         super().__init__(parent)
         #: Kept for tests and for reordering rows when tasks change state.
         self.task_id = task.id
+        self._task = task
         self.setMinimumHeight(40)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -263,7 +270,8 @@ class TaskRow(QWidget):
         self.update_task(task, animate=False)
 
     def update_task(self, task: BackgroundTask, *, animate: bool = True) -> None:
-        self._title.setText(task.title)
+        self._task = task
+        self._title.setText(task.resolved_title())
         if task.state == "failed":
             self._state.setText(tr("status.tasks_failed"))
         elif task.state == "done":
@@ -282,11 +290,17 @@ class TaskRow(QWidget):
         else:
             self._bar.set_value_immediate(task.percent)
 
-        detail = task.detail
+        detail = task.resolved_detail()
         if task.total > 0:
-            detail = f"{task.done}/{task.total}" + (f"  ·  {task.detail}" if task.detail else "")
+            suffix = f"  ·  {detail}" if detail else ""
+            detail = f"{task.done}/{task.total}{suffix}"
         self._detail.setText(detail)
         self._detail.setVisible(bool(detail))
+
+    def retranslate(self) -> None:
+        """Re-render this row in the newly selected language."""
+
+        self.update_task(self._task, animate=False)
 
 
 class TaskPopup(QFrame):
@@ -368,6 +382,13 @@ class TaskPopup(QFrame):
         # and a just-reparented popup can otherwise keep the previous height.
         self._layout.activate()
         self.adjustSize()
+
+    def retranslate(self) -> None:
+        """Re-render the empty state and every row after a language switch."""
+
+        self._empty.setText(tr("status.tasks_empty"))
+        for row in self._rows.values():
+            row.retranslate()
 
     # ------------------------------------------------------------------
     def showEvent(self, event) -> None:  # noqa: N802

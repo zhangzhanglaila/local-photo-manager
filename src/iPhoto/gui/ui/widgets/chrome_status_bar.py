@@ -141,6 +141,11 @@ class ChromeStatusBar(QWidget):
         self._message_label.clear()
         self._clear_timer.stop()
 
+    def retranslate(self) -> None:
+        """Re-render the background-task entry in the current language."""
+
+        self._task_button.retranslate()
+
     def currentMessage(self) -> str:  # noqa: N802 - Qt-style API
         """Return the text currently shown in the status bar."""
 

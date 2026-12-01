@@ -119,6 +119,13 @@ class WindowChromeCoordinator(QObject):
         self._context.language.languageChanged.connect(
             lambda _lang: ui.title_bar.retranslate()
         )
+        status_bar = getattr(ui, "status_bar", None)
+        if status_bar is not None and hasattr(status_bar, "retranslate"):
+            # Background tasks outlive a language switch: their titles are
+            # i18n keys re-resolved at paint time, so re-render the task entry.
+            self._context.language.languageChanged.connect(
+                lambda _lang: status_bar.retranslate()
+            )
         people_page = getattr(ui, "people_page", None)
         if people_page is not None and hasattr(people_page, "retranslate"):
             self._context.language.languageChanged.connect(

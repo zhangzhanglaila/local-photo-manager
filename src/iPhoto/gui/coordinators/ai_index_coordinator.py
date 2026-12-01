@@ -111,7 +111,13 @@ class AiIndexCoordinator(QObject):
     def _on_ai_scan_started(self, feature: str) -> None:
         tasks = self._context.background_tasks
         _LOGGER.info("AI task start: %s", feature)
-        tasks.start(feature, self._ai_title(feature), detail=tr("status.tasks_waiting"))
+        tasks.start(
+            feature,
+            self._ai_title(feature),
+            detail=tr("status.tasks_waiting"),
+            title_key=_AI_TASK_TITLES.get(feature),
+            detail_key="status.tasks_waiting",
+        )
         setter = getattr(tasks, "set_state", None)
         if callable(setter):
             # Both AI workers are queued at once, but the scan gate lets only
@@ -137,6 +143,7 @@ class AiIndexCoordinator(QObject):
                     other,
                     "waiting",
                     detail=tr(_AI_WAIT_DETAILS.get(feature, "status.tasks_waiting")),
+                    detail_key=_AI_WAIT_DETAILS.get(feature, "status.tasks_waiting"),
                 )
 
     def _on_ai_scan_finished(self, feature: str, failed: bool) -> None:
@@ -208,8 +215,12 @@ class AiIndexCoordinator(QObject):
         if task is None or not task.running:
             # A finished row lingers in the popup for a few seconds; a new run
             # must replace it instead of updating a row nobody considers active.
-            tasks.start("index", tr("status.task.index"))
-        tasks.update("index", done=int(done), total=int(total), detail=str(detail))
+            tasks.start(
+                "index",
+                tr("status.task.index"),
+                title_key="status.task.index",
+            )
+        tasks.update("index", done=int(done), total=int(total))
         self._context.search_index_status.set_indexing(
             True, int(done), int(total)
         )
