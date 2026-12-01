@@ -248,6 +248,32 @@ def _rel_matches_root_prefix(row: dict, root_prefix: str, root_prefix_slash: str
     return False
 
 
+def _is_library_relative_rel(row: dict) -> bool:
+    """Return True when *row* belongs to the library root rather than an extra root.
+
+    Rows of the library root are stored with library-relative ``rel`` values
+    (``202412__/IMG_0001.JPG``); rows of extra roots added from 设置 → 图库 are
+    stored with absolute ones (``D:/activities/.../IMG_0001.JPG``). A rescan of
+    the library root can only ever rediscover the former, so the latter must stay
+    out of its prune scope. ``read_all()`` used to stand in for "everything
+    belongs to the library root" while the index actually holds both kinds, so
+    every full rescan deleted the extra roots' rows; the following extra-root
+    scan re-inserted them with ``face_status = pending`` and the People scan
+    re-detected faces for the same ~1000 photos on every start.
+    """
+
+    rel = normalise_rel_key(row.get("rel"))
+    if rel is None:
+        return False
+    if rel.startswith("/") or rel.startswith(".."):
+        return False
+    # ``Path("D:/x").is_absolute()`` is True on Windows only; check the drive
+    # prefix explicitly so the scope stays correct on POSIX test hosts too.
+    if len(rel) > 1 and rel[1] == ":" and rel[0].isalpha():
+        return False
+    return True
+
+
 def prune_index_scope(
     root: Path,
     materialised_rows: Iterable[dict],
@@ -287,9 +313,14 @@ def prune_index_scope(
             filter_hidden=False,
         )
     elif is_library_root:
-        # Everything in the index belongs to the library root, and the rows use
-        # library-relative ``rel`` paths.
-        scoped_rows = repository.read_all(sort_by_date=False, filter_hidden=False)
+        # Only the library-relative rows are in scope: the index also holds rows
+        # of extra roots (absolute ``rel``) that this walk can never rediscover.
+        # See ``_is_library_relative_rel`` for why deleting them broke rescans.
+        scoped_rows = [
+            row
+            for row in repository.read_all(sort_by_date=False, filter_hidden=False)
+            if isinstance(row, dict) and _is_library_relative_rel(row)
+        ]
     else:
         # Non-primary root outside the library root.  Its rows are stored with
         # absolute ``rel`` paths (e.g. ``D:/Huawei/photo.jpg``).  We must scope
@@ -323,6 +354,15 @@ def prune_index_scope(
         return 0
 
     repository.remove_rows(removable)
+    # Pruning is the one place that silently throws work away (face status,
+    # favourites, scan state). Log it so an unexpected rescan can be traced back
+    # to a scan scope without re-reading the code.
+    LOGGER.info(
+        "pruned %d stale index row(s) under %s (scan root: %s)",
+        len(removable),
+        root,
+        "library root" if is_library_root else (album_path or "extra root"),
+    )
     return len(removable)
 
 

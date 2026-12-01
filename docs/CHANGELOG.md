@@ -29,6 +29,21 @@ into the photo folder.*
   queues missing rows through `request_row()`; they repaint via `row_changed`.
 - One wheel notch travels half as far (`WHEEL_STEP_RATIO = 0.5`, ~1.4 rows).
 
+### Face scan / extra roots
+
+- Fixed the People scan re-detecting the same ~1000 photos on **every** launch
+  after adding extra folders (设置 → 图库). A rescan of the library root called
+  `prune_index_scope()` with `read_all()`, i.e. it treated *the whole index* as
+  its scope. Rows of extra roots are stored with absolute `rel` paths
+  (`D:/activities/…`) and are never rediscovered by walking the library root, so
+  every start deleted them — 1110 rows, of which 1044 photos. The following
+  extra-root scan re-inserted them with `face_status = pending`, so the People
+  worker re-ran detection on all 1044 (and their favourites/scan state went with
+  them). The library-root prune is now limited to library-relative rows; extra
+  roots keep their own, prefix-scoped prune.
+- Pruning now logs how many rows it removed and under which scope, so an
+  unexpected rescan can be traced to a scan scope from the log alone.
+
 ### Startup
 
 - The first feedback window no longer waits for Qt. The Win32 splash (pure
