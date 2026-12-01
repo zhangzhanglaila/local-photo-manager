@@ -4,12 +4,6 @@
 
 > 基于 [iPhotron](https://github.com/OliverZhaohaibin/iPhotron-LocalPhotoAlbumManager) 开发，感谢原作者 Haibin Zhao。
 
-![主界面](docs/picture/mainview.png)
-
-![照片地图](docs/picture/map1.png)
-
-![编辑视图](docs/picture/editview.png)
-
 ## 当前状态
 
 - 当前版本：**6.1.0**（见 `pyproject.toml`）。
