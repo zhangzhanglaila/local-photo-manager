@@ -297,52 +297,6 @@ def test_ocr_results_page_pages_through_every_asset(qapp, tmp_path):
         qapp.processEvents()
 
 
-def test_ocr_results_page_completes_the_list_without_scrolling(qapp, tmp_path):
-    """Opening 查看 OCR 结果 must reach the real total, not stop at the first page."""
-
-    from iPhoto.ai.db.ocr_database import OCRRepository
-    from iPhoto.ai.ocr.models import OCRRegion
-    from iPhoto.gui.ui.widgets.ocr_results_page import (
-        OCR_RESULTS_PAGE_SIZE,
-        OcrResultsPage,
-    )
-
-    total = OCR_RESULTS_PAGE_SIZE * 3 + 75
-    repository = OCRRepository(tmp_path)
-    try:
-        repository.store_regions_batch(
-            [
-                (
-                    f"id{i}",
-                    f"p{i:04}.jpg",
-                    [OCRRegion("text", 0.9, 0, 0, 10, 5)],
-                    10,
-                    5,
-                )
-                for i in range(total)
-            ]
-        )
-    finally:
-        repository.close()
-
-    page = OcrResultsPage(tmp_path)
-    page.resize(900, 700)
-    page.show()
-    page.reload()
-    try:
-        _wait_until(
-            qapp,
-            lambda: page._model.loaded_count() == total,
-            timeout=15.0,
-        )
-        assert page._model.total() == total
-        assert not page._model.canFetchMore()
-    finally:
-        page.shutdown()
-        page.deleteLater()
-        qapp.processEvents()
-
-
 def test_people_count_uses_the_face_index(library: Path):
     import numpy as np
 

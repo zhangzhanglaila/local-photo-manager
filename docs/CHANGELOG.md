@@ -145,16 +145,6 @@ into the photo folder.*
   longer rely on a `QTimer` or on running index setup in the download thread; both
   are queued to the GUI thread through coordinator signals.
 
-### OCR results browser
-
-- 设置 → 智能 → 查看 OCR 结果 no longer stops at “显示 200 / 6,785 张照片”. The
-  list was virtualised with 200-photo pages, but only pulled the next page when
-  the scrollbar reached the bottom, so opening it looked like just 200 photos had
-  text. While the page is open it now fetches the remaining pages in the
-  background through the same off-thread worker (the header count climbs to
-  6,785 / 6,785 in under two seconds for that library), while painting and
-  thumbnails stay lazy. Above 50,000 rows it falls back to on-demand paging.
-
 ### Localisation
 
 - The People page is fully translated. Its title, section headings, empty and
