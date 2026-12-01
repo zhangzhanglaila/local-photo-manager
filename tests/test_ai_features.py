@@ -242,6 +242,42 @@ def test_ocr_results_page_lists_photos_and_their_text(qapp, tmp_path):
         qapp.processEvents()
 
 
+def test_ocr_results_page_lists_scanned_photos_without_text(qapp, tmp_path):
+    """The browser counts the whole scan, not only the photos that found text."""
+
+    from iPhoto.ai.db.ocr_database import OCRRepository
+    from iPhoto.ai.ocr.models import OCRRegion
+    from iPhoto.gui.ui.widgets.ocr_results_page import OcrResultsPage
+
+    repository = OCRRepository(tmp_path)
+    try:
+        repository.store_regions("a", "a.jpg", [OCRRegion("Hello", 0.9, 0, 0, 10, 5)])
+        # The worker marks photos as processed even when no text was detected.
+        repository.mark_processed("b", "b.jpg")
+        repository.mark_processed("c", "c.jpg")
+    finally:
+        repository.close()
+
+    page = OcrResultsPage(tmp_path)
+    page.reload()
+    try:
+        _wait_until(qapp, lambda: page._model.loaded_count() == 3)
+        assert page._model.total() == 3
+        rows = {
+            page._model.asset_at(i).asset_rel: page._model.asset_at(i).text
+            for i in range(page._model.loaded_count())
+        }
+        assert rows == {"a.jpg": "Hello", "b.jpg": "", "c.jpg": ""}
+
+        page._list.setCurrentIndex(page._model.index(1, 0))
+        qapp.processEvents()
+        assert "没有识别到文字" in page._text.toPlainText()
+    finally:
+        page.shutdown()
+        page.deleteLater()
+        qapp.processEvents()
+
+
 def test_ocr_results_page_pages_through_every_asset(qapp, tmp_path):
     """The virtualised list must be able to reach the last OCR asset."""
 
