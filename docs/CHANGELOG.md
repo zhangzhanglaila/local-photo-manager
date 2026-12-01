@@ -114,12 +114,8 @@ into the photo folder.*
   focus rings on switches/dropdowns. The shadow belongs to a static sibling of the
   card, so the live status rows and spinners never re-blur the whole panel.
 - 设置 → 智能 now has a **查看 OCR 结果** page: a back arrow returns to settings,
-  the left column lists every photo the scan attempted — photos where no text was
-  found open with a “no text” note instead of being missing — and the right pane
-  shows every text line found in the selected photo. The header total therefore
-  matches the OCR coverage (11,110 scanned photos in a 12k library) instead of
-  the smaller subset that contained text (6,785), which made a finished scan look
-  half-loaded.
+  the left column lists recognized photos with thumbnails, and the right pane
+  shows every text line found in the selected photo.
 - OCR text now participates in the normal search box for Chinese substrings.
   FTS5's `unicode61` tokenizer stores a Chinese run as one token, so searching
   `牛杂` could not find a photo whose OCR text was `莉莉牛杂`; the repository now

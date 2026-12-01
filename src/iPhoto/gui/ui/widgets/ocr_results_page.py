@@ -1,16 +1,11 @@
-"""Browse what OCR found, photo by photo.
+"""Browse the text that OCR found, grouped by photo.
 
 The page is intentionally a separate view inside the settings stack: a back
 arrow returns to 设置 → 智能, while the left list shows the photo thumbnail and
 the right pane shows every recognized line for the selected photo.
 
-Every photo the scan attempted is listed, including the ones where no text was
-found (their right pane says so). Listing only the text subset made a fully
-scanned library look half-finished: the header read 6,785 while the scan had
-already processed 11,110 photos.
-
-The list is virtualised: a ``QListView`` paints only the visible rows and the
-model fetches 200-photo pages as the user scrolls, so a library with tens of
+The photo list is virtualised: a ``QListView`` paints only the visible rows and
+the model fetches 200-photo pages as the user scrolls, so a library with tens of
 thousands of OCR results stays browsable without building one widget (and one
 thumbnail) per photo.
 """
@@ -252,18 +247,13 @@ class _OcrListWorker(QRunnable):
                 return
             repository = OCRRepository(self._root)
             try:
-                # List every photo the scan looked at, not only the ones where
-                # text was found: the header then matches the OCR coverage in
-                # 设置 (11,110 scanned) instead of stopping at the text subset.
-                assets = repository.list_scanned_assets(
+                assets = repository.list_assets_with_text(
                     limit=self._limit,
                     offset=self._offset,
                 )
                 # The total is only needed for the first page; later pages keep
                 # the value the model already holds.
-                total = (
-                    repository.count_scanned_assets() if self._offset == 0 else None
-                )
+                total = repository.count_assets() if self._offset == 0 else None
             finally:
                 repository.close()
             self.signals.loaded.emit(assets, total, self._offset, self._generation)

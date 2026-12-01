@@ -408,7 +408,7 @@ class OCRRepository:
         return row[0]
 
     def list_assets_with_text(self, limit: int = 500, offset: int = 0) -> list:
-        """Return a page of photos that actually contain OCR lines.
+        """Return a page of photos with all their OCR lines.
 
         The settings browser needs whole photos, not search hits. Grouping in
         SQL would concatenate text without its reading order, so the selected
@@ -417,6 +417,8 @@ class OCRRepository:
         without materialising every asset at once; the asset id is the tie
         breaker so equal paths cannot be skipped or repeated between pages.
         """
+
+        from ..ocr.models import OCRAssetText
 
         conn = self._get_conn()
         rows = conn.execute(
@@ -435,64 +437,32 @@ class OCRRepository:
             """,
             (max(1, int(limit)), max(0, int(offset))),
         ).fetchall()
-        return self._group_region_rows(rows)
-
-    def list_scanned_assets(self, limit: int = 500, offset: int = 0) -> list:
-        """Return a page of every photo the OCR scan attempted.
-
-        Photos without a single recognized line come back with ``text=""`` so
-        the settings browser can still list them. Listing only the photos that
-        had text made a fully scanned library look half-finished: the header
-        read “6,785” while ``ocr_processed`` already held 11,110 photos,
-        including the ones where no text was found.
-        """
-
-        conn = self._get_conn()
-        rows = conn.execute(
-            """
-            WITH scanned AS (
-                SELECT asset_id, MIN(asset_rel) AS asset_rel
-                FROM (
-                    SELECT asset_id, asset_rel FROM ocr_processed
-                    UNION ALL
-                    SELECT asset_id, asset_rel FROM ocr_regions
-                )
-                GROUP BY asset_id
-            ),
-            selected AS (
-                SELECT asset_id, asset_rel FROM scanned
-                ORDER BY asset_rel, asset_id
-                LIMIT ? OFFSET ?
-            )
-            SELECT s.asset_id, s.asset_rel, r.text, r.confidence
-            FROM selected s
-            LEFT JOIN ocr_regions r ON r.asset_id = s.asset_id
-            ORDER BY s.asset_rel, s.asset_id, r.box_y, r.box_x
-            """,
-            (max(1, int(limit)), max(0, int(offset))),
-        ).fetchall()
-        return self._group_region_rows(rows)
-
-    @staticmethod
-    def _group_region_rows(rows) -> list:
-        """Join region rows into one ``OCRAssetText`` per asset.
-
-        A left-joined row for a photo without text has ``text`` (and
-        ``confidence``) set to ``NULL``; it must still produce an entry so the
-        browser can show the photo and its “no text” placeholder.
-        """
-
-        from ..ocr.models import OCRAssetText
 
         grouped: list = []
         current_id = None
         current_rel = ""
         texts: list[str] = []
         confidences: list[float] = []
-
-        def flush() -> None:
-            if current_id is None:
-                return
+        for row in rows:
+            asset_id = row["asset_id"]
+            if current_id is not None and asset_id != current_id:
+                grouped.append(
+                    OCRAssetText(
+                        asset_id=current_id,
+                        asset_rel=current_rel,
+                        text="\n".join(texts),
+                        confidence=(sum(confidences) / len(confidences))
+                        if confidences
+                        else 0.0,
+                    )
+                )
+                texts = []
+                confidences = []
+            current_id = asset_id
+            current_rel = row["asset_rel"]
+            texts.append(str(row["text"]))
+            confidences.append(float(row["confidence"]))
+        if current_id is not None:
             grouped.append(
                 OCRAssetText(
                     asset_id=current_id,
@@ -503,19 +473,6 @@ class OCRRepository:
                     else 0.0,
                 )
             )
-
-        for row in rows:
-            asset_id = row["asset_id"]
-            if current_id is not None and asset_id != current_id:
-                flush()
-                texts = []
-                confidences = []
-            current_id = asset_id
-            current_rel = row["asset_rel"]
-            if row["text"] is not None:
-                texts.append(str(row["text"]))
-                confidences.append(float(row["confidence"] or 0.0))
-        flush()
         return grouped
 
     def count_processed(self) -> int:
@@ -526,25 +483,6 @@ class OCRRepository:
         """
         conn = self._get_conn()
         row = conn.execute("SELECT COUNT(*) FROM ocr_processed").fetchone()
-        return int(row[0]) if row else 0
-
-    def count_scanned_assets(self) -> int:
-        """Number of photos the browser can list.
-
-        That is every asset the scan attempted (``ocr_processed``) plus any
-        legacy rows that only exist in ``ocr_regions``.
-        """
-
-        conn = self._get_conn()
-        row = conn.execute(
-            """
-            SELECT COUNT(*) FROM (
-                SELECT asset_id FROM ocr_processed
-                UNION
-                SELECT asset_id FROM ocr_regions
-            )
-            """
-        ).fetchone()
         return int(row[0]) if row else 0
 
     # ------------------------------------------------------------------
