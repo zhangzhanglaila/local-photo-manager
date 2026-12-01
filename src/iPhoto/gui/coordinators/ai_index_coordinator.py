@@ -12,14 +12,18 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, Signal, Slot
 
 from iPhoto.i18n import tr
 from iPhoto.gui.services import embedding_bootstrap
-from iPhoto.gui.services.ai_index_status import AiIndexStatusPresenter
+from iPhoto.gui.services.ai_index_status import (
+    AiIndexStatus,
+    AiIndexStatusPresenter,
+)
 from iPhoto.gui.services.embedding_bootstrap import (
     EmbeddingIndexWorker,
     EmbeddingInitWorker,
+    IndexRunRelay,
     SearchModelDownloadWorker,
 )
 from iPhoto.gui.services.search_thread import clear_search_embedding_cache
@@ -43,6 +47,12 @@ _AI_WAIT_DETAILS = {
 class AiIndexCoordinator(QObject):
     """Drive model downloads and index builds, and report them to the user."""
 
+    #: Status-bar message, queued from any thread onto the GUI thread.
+    statusMessage = Signal(str, int)  # noqa: N815
+    #: A model download finished; the index build must start on the GUI thread
+    #: so the relay it reports through is created there.
+    modelDownloaded = Signal()  # noqa: N815
+
     def __init__(
         self,
         *,
@@ -62,6 +72,11 @@ class AiIndexCoordinator(QObject):
         self._library_root_getter = library_root_getter
         self._presenter: AiIndexStatusPresenter | None = None
         self._bootstrap_started = False
+        #: Relay for the run in flight. Kept referenced for as long as the run is
+        #: alive so its Python wrapper (and therefore its connections) survives.
+        self._index_relay: IndexRunRelay | None = None
+        self.statusMessage.connect(self._show_status_now)
+        self.modelDownloaded.connect(self.start_generation_silent)
         self._bind_ai_scan_signals()
 
     # ---------------------------------------------------------------- helpers
@@ -157,11 +172,86 @@ class AiIndexCoordinator(QObject):
         return self._presenter
 
     def show_status(self, message: str, timeout_ms: int = 5000) -> None:
-        """Show *message* in the status bar, marshalled onto the GUI thread."""
+        """Show *message* in the status bar, from any thread."""
 
-        QTimer.singleShot(
-            0, lambda: self._status_bar.show_message(message, timeout_ms)
+        self.statusMessage.emit(str(message), int(timeout_ms))
+
+    @Slot(str, int)
+    def _show_status_now(self, message: str, timeout_ms: int) -> None:
+        self._status_bar.show_message(message, timeout_ms)
+
+    # ------------------------------------------------------------- index state
+
+    def _begin_index_run(self, *, interactive: bool) -> IndexRunRelay:
+        """Create the relay one index run reports through.
+
+        The worker runnables are deleted as soon as their ``run()`` returns, so
+        they cannot own the connections that feed the status bar. The relay lives
+        in the coordinator's thread and survives the worker; its slots therefore
+        run on the GUI thread even though the signals are emitted from a pool
+        thread.
+        """
+
+        relay = IndexRunRelay(self)
+        relay.progress.connect(self._on_index_progress)
+        relay.finished.connect(self._on_index_finished)
+        relay.up_to_date.connect(self._on_index_up_to_date)
+        relay.failed.connect(self._on_index_failure)
+        if interactive:
+            relay.report.connect(self._on_index_report)
+        self._index_relay = relay
+        return relay
+
+    def _on_index_progress(self, done: int, total: int, detail: str) -> None:
+        tasks = self._context.background_tasks
+        task = tasks.task("index")
+        if task is None or not task.running:
+            # A finished row lingers in the popup for a few seconds; a new run
+            # must replace it instead of updating a row nobody considers active.
+            tasks.start("index", tr("status.task.index"))
+        tasks.update("index", done=int(done), total=int(total), detail=str(detail))
+        self._context.search_index_status.set_indexing(
+            True, int(done), int(total)
         )
+
+    def _on_index_finished(
+        self, processed: int, failed: int, total_images: int
+    ) -> None:
+        self._context.background_tasks.finish("index", failed=bool(failed))
+        self._context.search_index_status.set_indexing(
+            False, int(total_images), int(total_images)
+        )
+        self.show_status(tr("ai.index.indexed", count=int(processed)), 5000)
+
+    def _on_index_up_to_date(self, image_count: int, stored: int) -> None:
+        self._context.search_index_status.set_indexing(
+            False, int(image_count), int(image_count)
+        )
+        self.show_status(tr("ai.index.ready", count=int(stored)), 5000)
+
+    def _on_index_failure(self, message: str) -> None:
+        _LOGGER.warning("Embedding index run failed: %s", message)
+        self._context.background_tasks.finish(
+            "index", failed=True, detail=str(message)[:200]
+        )
+        self._context.search_index_status.set_indexing(False)
+        self.show_status(
+            tr("ai.index.error_status", message=str(message)[:200]), 8000
+        )
+
+    def _on_index_report(self, report) -> None:
+        """Interactive path: render the panel and mirror the state to settings."""
+
+        self.presenter.apply(report)
+        status = self._context.search_index_status
+        if report.kind in (AiIndexStatus.STARTING, AiIndexStatus.PROGRESS):
+            status.set_indexing(True, report.current, report.total)
+        elif report.kind == AiIndexStatus.DONE:
+            status.set_indexing(
+                False, report.current or report.total, report.current or report.total
+            )
+        elif report.kind == AiIndexStatus.ERROR:
+            status.set_indexing(False)
 
     # --------------------------------------------------------------- commands
 
@@ -183,12 +273,11 @@ class AiIndexCoordinator(QObject):
         if library_session is None:
             return
 
+        relay = self._begin_index_run(interactive=False)
         worker = EmbeddingIndexWorker(
             library_session,
             model_spec=self.search_spec(),
-            status=self._context.search_index_status,
-            tasks=self._context.background_tasks,
-            status_callback=self.show_status,
+            relay=relay,
             force_rebuild=force_rebuild,
         )
         embedding_bootstrap.QThreadPool.globalInstance().start(worker)
@@ -203,10 +292,11 @@ class AiIndexCoordinator(QObject):
         presenter = self.presenter
         presenter.show_intro()
 
+        relay = self._begin_index_run(interactive=True)
         worker = EmbeddingInitWorker(
             library_session,
             model_spec=self.search_spec(),
-            callback=presenter.reporter(),
+            relay=relay,
         )
         embedding_bootstrap.QThreadPool.globalInstance().start(worker)
 
@@ -314,7 +404,7 @@ class AiIndexCoordinator(QObject):
             spec,
             tasks=self._context.background_tasks,
             status_callback=self.show_status,
-            on_downloaded=self.start_generation_silent,
+            on_downloaded=self.modelDownloaded.emit,
         )
         embedding_bootstrap.QThreadPool.globalInstance().start(worker)
 

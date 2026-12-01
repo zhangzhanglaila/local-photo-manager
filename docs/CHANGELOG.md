@@ -122,6 +122,29 @@ into the photo folder.*
   retries the query and falls back to a bounded `LIKE` scan, with the same
   behavior for English substrings and punctuation-safe queries.
 
+### Search index
+
+- The incremental indexer no longer freezes the UI at “正在建立搜索索引” / “0%
+  (0/160)”. `EmbeddingIndexWorker` started `EmbeddingWorker` and returned, so
+  `QThreadPool` deleted it and PySide6 dropped the progress connections it owned:
+  the vectors were written (the log showed “160 processed, 0 failed” in six
+  seconds) while the task pill and the settings page never saw a single tick. The
+  worker now reports through `IndexRunRelay`, a coordinator-owned `QObject` whose
+  queued signals outlive the runnable and land on the GUI thread.
+- The interactive first-search panel had the same defect twice: its progress
+  callbacks belonged to the deleted runnable, and `QTimer.singleShot` called from
+  a pool thread never fires because that thread has no event loop. Both paths now
+  share the relay.
+- Vectors were stored under `clip-vit-base-patch32` regardless of the active
+  model: `EmbeddingWorker` was constructed without `model_name`, so its default
+  became both the “already indexed?” query and the storage key. With SigLIP
+  selected, the incremental run re-embedded the right photos into the wrong
+  model's rows and search could not see them. The active `dir_name` now reaches
+  the worker on both paths.
+- Model-download messages and the “download finished → build index” hand-off no
+  longer rely on a `QTimer` or on running index setup in the download thread; both
+  are queued to the GUI thread through coordinator signals.
+
 ### Localisation
 
 - The People page is fully translated. Its title, section headings, empty and

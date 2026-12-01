@@ -1,8 +1,6 @@
-"""AI-index progress reaches the gallery page from the GUI thread, in i18n copy."""
+﻿"""AI-index progress copy is rendered from the GUI thread, in i18n text."""
 
 from __future__ import annotations
-
-import time
 
 import pytest
 
@@ -128,19 +126,3 @@ def test_unknown_kinds_change_nothing(presenter, page, status_bar) -> None:
     assert page.calls == []
     assert status_bar.messages == []
 
-
-def test_reporter_defers_until_the_event_loop_runs(qapp, presenter, page) -> None:
-    """The worker calls this from a pool thread; widgets must not be touched there."""
-
-    report = presenter.reporter()
-
-    report(AiIndexStatusReport(AiIndexStatus.PROGRESS, 1, 2))
-
-    assert page.calls == [], "the report must be queued, not applied inline"
-
-    deadline = time.monotonic() + 5
-    while not page.calls and time.monotonic() < deadline:
-        qapp.processEvents()
-        time.sleep(0.005)
-
-    assert page.calls == [("indexing_progress", 1, 2)]

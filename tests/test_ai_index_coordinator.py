@@ -16,6 +16,8 @@ import pytest
 
 pytest.importorskip("PySide6.QtCore", reason="the coordinator is a Qt object")
 
+from PySide6.QtCore import QObject, Signal  # noqa: E402
+
 from iPhoto.gui.coordinators.ai_index_coordinator import AiIndexCoordinator  # noqa: E402
 from iPhoto.i18n import tr  # noqa: E402
 
@@ -125,11 +127,8 @@ class _Presenter:
     def show_intro(self) -> None:
         self.intro_shown = True
 
-    def reporter(self):
-        def report(update) -> None:
-            self.reports.append(update)
-
-        return report
+    def apply(self, report) -> None:
+        self.reports.append(report)
 
 
 class _GalleryVm:
@@ -171,11 +170,10 @@ def _make(
     return coordinator, context, session, gallery_vm, fake_presenter
 
 
-class _Signals:
-    def __init__(self) -> None:
-        self.progress = SimpleNamespace(connect=lambda *_a, **_k: None)
-        self.finished = SimpleNamespace(connect=lambda *_a, **_k: None)
-        self.error = SimpleNamespace(connect=lambda *_a, **_k: None)
+class _Signals(QObject):
+    progress = Signal(int, int, str)
+    finished = Signal(int, int)
+    error = Signal(str)
 
 
 class _FakeEmbeddingWorker:
@@ -405,3 +403,78 @@ def test_model_switch_to_an_installed_model_indexes_silently(monkeypatch) -> Non
 
     assert len(started) == 1
     assert type(started[0]).__name__ == "EmbeddingIndexWorker"
+
+
+def test_silent_index_progress_updates_the_tasks_and_the_settings_state(
+    monkeypatch,
+) -> None:
+    """The status bar and 设置 must follow the worker instead of freezing at 0/N."""
+
+    started = _install_pool(monkeypatch)
+    coordinator, context, session, _gallery, _presenter = _make()
+
+    coordinator.start_generation_silent()
+    started[0].run()
+
+    # The coordinator does not start a task until the first progress tick, so a
+    # library that needs nothing never shows an empty "building index" row.
+    assert context.background_tasks.started == []
+
+    worker = _FakeEmbeddingWorker.instances[0]
+    worker.signals.progress.emit(16, 160, tr("status.embedding.start"))
+
+    assert context.background_tasks.started[0][0][:2] == (
+        "index",
+        tr("status.task.index"),
+    )
+    update = context.background_tasks.updated[-1][1]
+    assert (update["done"], update["total"]) == (16, 160)
+    assert context.search_index_status.indexing[-1] == (True, 16, 160)
+
+    worker.signals.finished.emit(160, 0)
+
+    assert context.background_tasks.finished[-1][0] == ("index",)
+    assert context.background_tasks.finished[-1][1] == {"failed": False}
+    # 1 image in this fixture's library: the settings page shows N/N, not 0/N.
+    assert context.search_index_status.indexing[-1] == (False, 1, 1)
+    assert worker.kwargs["model_name"] == "siglip2-base", (
+        "vectors must be stored under the active model, or search never sees them"
+    )
+
+
+def test_silent_index_with_nothing_pending_reports_up_to_date(monkeypatch) -> None:
+    started = _install_pool(monkeypatch)
+    coordinator, context, session, _gallery, _presenter = _make()
+    monkeypatch.setattr(
+        session.repository,
+        "get_asset_ids_without_embeddings",
+        lambda *_a, **_k: [],
+    )
+
+    coordinator.start_generation_silent()
+    started[0].run()
+
+    assert _FakeEmbeddingWorker.instances == []
+    assert context.background_tasks.started == []
+    assert context.search_index_status.indexing[-1] == (False, 1, 1)
+
+
+def test_interactive_index_progress_reaches_the_presenter(monkeypatch) -> None:
+    started = _install_pool(monkeypatch)
+    coordinator, context, _session, _gallery, presenter = _make()
+
+    coordinator.start_generation()
+    started[0].run()
+
+    worker = _FakeEmbeddingWorker.instances[0]
+    worker.signals.progress.emit(8, 160, tr("status.embedding.progress", current=8, total=160))
+
+    kinds = [report.kind for report in presenter.reports]
+    assert "progress" in kinds
+    assert context.search_index_status.indexing[-1] == (True, 8, 160)
+
+    worker.signals.finished.emit(160, 0)
+
+    kinds = [report.kind for report in presenter.reports]
+    assert kinds[-1] == "done"
+    assert context.search_index_status.indexing[-1] == (False, 160, 160)

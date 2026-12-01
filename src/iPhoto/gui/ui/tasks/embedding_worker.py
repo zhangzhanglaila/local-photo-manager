@@ -105,7 +105,7 @@ class EmbeddingWorker(QRunnable):
         processed = 0
         failed = 0
 
-        self.signals.progress.emit(0, total, "开始生成嵌入向量...")
+        self.signals.progress.emit(0, total, tr("status.embedding.start"))
 
         # Process in batches
         for i in range(0, total, _BATCH_SIZE):

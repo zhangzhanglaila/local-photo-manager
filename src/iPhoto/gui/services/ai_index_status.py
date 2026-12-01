@@ -12,10 +12,7 @@ or while the semantic index is (re)built.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass
-
-from PySide6.QtCore import QTimer
 
 from iPhoto.i18n import tr
 
@@ -101,18 +98,6 @@ class AiIndexStatusPresenter:
             self._status_bar.show_message(
                 tr("ai.index.error_status", message=report.message), 10000
             )
-
-    def reporter(self) -> Callable[[AiIndexStatusReport], None]:
-        """Return the callback handed to a worker.
-
-        Workers run on a pool thread, so each report is queued back onto the GUI
-        thread before anything touches a widget.
-        """
-
-        def report(update: AiIndexStatusReport) -> None:
-            QTimer.singleShot(0, lambda: self.apply(update))
-
-        return report
 
 
 __all__ = [
