@@ -1,17 +1,19 @@
 """Instant splash screen drawn with Win32 (ctypes only).
 
-The Qt splash could only appear after ``import PySide6`` finished, which on a cold boot
-takes up to a minute, so the window stayed invisible while the app loaded. This module
-paints the same design (icon, product name, brown accent, thin progress bar) using plain
-GDI calls, and animates the bar from its own message loop so it never freezes.
+The Qt splash could only appear after ``import PySide6`` finished, which on a cold
+boot takes up to a minute, so the window stayed invisible while the app loaded.
+This module draws a WeFlow-style startup card (hairline progress line, gold dot,
+percentage, letter-fill wordmark) with plain GDI calls, and animates it from its
+own message loop so it never freezes while the main thread imports Qt.
 
-If anything fails, :func:`show_native_splash` returns ``None`` and the caller falls back
-to the Qt splash.
+If anything fails, :func:`show_native_splash` returns ``None`` and the caller
+falls back to the Qt splash.
 """
 
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import threading
 from ctypes import wintypes
@@ -25,6 +27,8 @@ _WS_EX_TOOLWINDOW = 0x00000080
 _CS_HREDRAW = 0x0002
 _CS_VREDRAW = 0x0001
 _DT_LEFT = 0x0000
+_DT_RIGHT = 0x0002
+_DT_CENTER = 0x0001
 _DT_SINGLELINE = 0x0020
 _DT_VCENTER = 0x0004
 _DT_NOPREFIX = 0x0800
@@ -32,21 +36,56 @@ _WM_PAINT = 0x000F
 _WM_DESTROY = 0x0002
 _WM_CLOSE = 0x0010
 _WM_TIMER = 0x0113
+#: Posted by :meth:`NativeSplash.set_progress` from the main thread.
+_WM_STATE = 0x0400 + 1
 _SW_SHOW = 5
 _HWND_TOPMOST = -1
 _SWP_NOMOVE = 0x0002
 _SWP_NOSIZE = 0x0001
-_LR_LOADFROMFILE = 0x0010
-_LR_DEFAULTSIZE = 0x0040
-_IMAGE_ICON = 1
-_DI_NORMAL = 0x0003
 _TRANSPARENT = 1
-_PS_SOLID = 0
 _TIMER_ID = 1
 _TIMER_MS = 33
+_GRADIENT_FILL_RECT_V = 0
 
-WIDTH = 460
-HEIGHT = 300
+WIDTH = 640
+HEIGHT = 380
+CORNER_RADIUS = 18
+
+LIGHT = {
+    "card_top": 0xFAFBFD,
+    "card_bottom": 0xF4F2EC,
+    "border": 0xE3E0D6,
+    "desc": 0x8E8A84,
+    "brand": 0xD6D3D1,
+    "track": 0xE7E5E4,
+    "gold": 0xA88C64,
+    "gold_light": 0xC3AA87,
+}
+
+DARK = {
+    "card_top": 0x101113,
+    "card_bottom": 0x0A0B0D,
+    "border": 0x2E2922,
+    "desc": 0xA19A8F,
+    "brand": 0x423D38,
+    "track": 0x2D2924,
+    "gold": 0xCCA87A,
+    "gold_light": 0xE5D2B8,
+}
+
+#: Chinese statuses reported by ``gui/main.py`` mapped to the English caps line
+#: the card shows in its centre, mirroring the WeFlow startup card.
+_STATUS_TEXT = (
+    ("加载界面", "PREPARING WINDOW"),
+    ("初始化", "INITIALIZING SYSTEM"),
+    ("连接扫描", "CONNECTING SERVICES"),
+    ("检查配置", "LOADING CONFIGURATION"),
+    ("首次配置", "PREPARING ENVIRONMENT"),
+    ("打开照片库", "OPENING LIBRARY"),
+    ("读取相册", "READING ALBUMS"),
+    ("加载照片", "LOADING PHOTOS"),
+    ("启动完成", "READY"),
+)
 
 
 class _PAINTSTRUCT(ctypes.Structure):
@@ -75,14 +114,37 @@ class _WNDCLASS(ctypes.Structure):
     ]
 
 
+class _SIZE(ctypes.Structure):
+    _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+
+class _TRIVERTEX(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_long),
+        ("y", ctypes.c_long),
+        ("Red", ctypes.c_ushort),
+        ("Green", ctypes.c_ushort),
+        ("Blue", ctypes.c_ushort),
+        ("Alpha", ctypes.c_ushort),
+    ]
+
+
+class _GRADIENT_RECT(ctypes.Structure):
+    _fields_ = [("UpperLeft", ctypes.c_ulong), ("LowerRight", ctypes.c_ulong)]
+
+
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
+try:
+    msimg32 = ctypes.windll.msimg32
+except OSError:  # pragma: no cover - always present on Windows
+    msimg32 = None
 
 user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.DefWindowProcW.restype = ctypes.c_ssize_t
 gdi32.CreateRoundRectRgn.restype = wintypes.HRGN
 gdi32.CreateSolidBrush.restype = wintypes.HBRUSH
-
+gdi32.CreatePen.restype = wintypes.HPEN
 gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
 gdi32.SelectObject.restype = wintypes.HGDIOBJ
 gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
@@ -97,28 +159,57 @@ gdi32.RoundRect.argtypes = [
     wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
     ctypes.c_int, ctypes.c_int,
 ]
-user32.DrawTextW.argtypes = [
-    wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.RECT), wintypes.UINT,
-]
-user32.DrawIconEx.argtypes = [
-    wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.HICON, ctypes.c_int, ctypes.c_int,
-    wintypes.UINT, wintypes.HBRUSH, wintypes.UINT,
+gdi32.GetTextExtentPoint32W.argtypes = [
+    wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(_SIZE),
 ]
 gdi32.SetTextColor.argtypes = [wintypes.HDC, wintypes.COLORREF]
 gdi32.SetBkMode.argtypes = [wintypes.HDC, ctypes.c_int]
-
+user32.DrawTextW.argtypes = [
+    wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.RECT), wintypes.UINT,
+]
 _WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
 
-def _icon_path() -> Optional[Path]:
-    local = os.environ.get("LOCALAPPDATA")
-    candidates = []
-    if local:
-        candidates += [Path(local) / "iPhoto" / "app.ico", Path(local) / "iPhoto" / "app.png"]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
+def _settings_theme() -> str:
+    """Read the saved theme preference without importing Qt or ``iPhoto``."""
+
+    base = os.environ.get("APPDATA")
+    if not base:
+        return "system"
+    path = Path(base) / "iPhoto" / "settings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "system"
+    theme = (data.get("ui") or {}).get("theme", "system")
+    return theme if theme in {"system", "light", "dark"} else "system"
+
+
+def _system_is_dark() -> bool:
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return int(value) == 0
+    except Exception:  # noqa: BLE001 - registry layout varies
+        return False
+
+
+def _palette() -> dict:
+    mode = _settings_theme()
+    dark = mode == "dark" or (mode == "system" and _system_is_dark())
+    return DARK if dark else LIGHT
+
+
+def _status_english(status: str) -> str:
+    for needle, label in _STATUS_TEXT:
+        if needle in status:
+            return label
+    return "PROCESSING"
 
 
 class NativeSplash:
@@ -130,11 +221,16 @@ class NativeSplash:
         self._ready = threading.Event()
         self._wndproc = _WNDPROC(self._on_message)
         self._class_name = "iPhotoNativeSplash"
-        self._hicon = None
-        self._phase = 0
         self._scale = 1.0
         self._w = WIDTH
         self._h = HEIGHT
+        self._colors = _palette()
+        #: Percent drawn by the card, and the value it eases towards. The
+        #: easing keeps the number moving between coarse start-up milestones
+        #: instead of jumping in visible steps.
+        self._progress = 0.0
+        self._target = 0.0
+        self._status = "正在启动…"
 
     # ------------------------------------------------------------------ public API
     def start(self) -> "NativeSplash":
@@ -163,11 +259,35 @@ class NativeSplash:
             except OSError:
                 pass
 
-    def set_status(self, text: str) -> None:  # parity with the Qt splash
-        del text
+    def set_status(self, text: str) -> None:
+        """Update the status line (thread-safe)."""
+
+        if text:
+            self._status = text
+            self._kick()
 
     def set_progress(self, percent: int, text: str | None = None) -> None:
-        del percent, text
+        """Move the hairline towards *percent* and optionally update the text."""
+
+        try:
+            self._target = max(0.0, min(100.0, float(percent)))
+        except (TypeError, ValueError):
+            return
+        if self._target < self._progress:
+            self._progress = self._target
+        if text:
+            self._status = text
+        self._kick()
+
+    def _kick(self) -> None:
+        """Ask the splash thread to repaint; callers live on other threads."""
+
+        hwnd = self._hwnd
+        if hwnd:
+            try:
+                user32.PostMessageW(hwnd, _WM_STATE, 0, 0)
+            except OSError:
+                pass
 
     # ------------------------------------------------------------------- internals
     def _run(self) -> None:
@@ -183,18 +303,44 @@ class NativeSplash:
             user32.TranslateMessage(ctypes.byref(message))
             user32.DispatchMessageW(ctypes.byref(message))
 
-    def _enable_dpi_awareness(self) -> None:
-        """Declare DPI awareness so the window is not scaled a second time by Windows."""
+    def _enable_dpi_awareness(self) -> bool:
+        """Make the process DPI aware; report whether it actually is.
+
+        A DPI-unaware process has its windows stretched by Windows, so the card
+        must not *also* scale its own coordinates then: the two together produce
+        a blurry, oversized card. The result is therefore returned and used to
+        decide whether ``_scale`` applies.
+        """
 
         try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
-            return
+            context = ctypes.c_void_p(-4)  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            if user32.SetProcessDpiAwarenessContext(context):
+                return True
+            # Already aware (ERROR_ACCESS_DENIED) still means "do scale".
+            if ctypes.get_last_error() == 5:
+                return True
         except (AttributeError, OSError):
             pass
         try:
-            user32.SetProcessDPIAware()
+            if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+                return True
         except (AttributeError, OSError):
             pass
+        try:
+            return bool(user32.SetProcessDPIAware())
+        except (AttributeError, OSError):
+            return False
+
+    @staticmethod
+    def _process_is_dpi_aware() -> bool:
+        """Return True when Windows is not stretching this process' windows."""
+
+        try:
+            awareness = ctypes.c_int()
+            ctypes.windll.shcore.GetProcessDpiAwareness(None, ctypes.byref(awareness))
+            return awareness.value != 0
+        except (AttributeError, OSError):
+            return False
 
     def _work_area(self) -> tuple[int, int, int, int]:
         rect = wintypes.RECT()
@@ -204,34 +350,37 @@ class NativeSplash:
 
     def _create_window(self) -> None:
         self._enable_dpi_awareness()
-        try:
-            self._scale = max(1.0, user32.GetDpiForSystem() / 96.0)
-        except (AttributeError, OSError):
+        if self._process_is_dpi_aware():
+            try:
+                self._scale = max(1.0, user32.GetDpiForSystem() / 96.0)
+            except (AttributeError, OSError):
+                self._scale = 1.0
+        else:
+            # Windows stretches the window for us; scaling the coordinates too
+            # would render everything at 1.5x on top of that stretch.
             self._scale = 1.0
         instance = ctypes.windll.kernel32.GetModuleHandleW(None)
         wc = _WNDCLASS()
         wc.style = _CS_HREDRAW | _CS_VREDRAW
         wc.lpfnWndProc = ctypes.cast(self._wndproc, ctypes.c_void_p)
         wc.hInstance = instance
-        wc.hbrBackground = gdi32.CreateSolidBrush(0xF8FAFA)  # matches the Qt card
+        wc.hbrBackground = gdi32.CreateSolidBrush(self._colors["card_top"])
         wc.lpszClassName = self._class_name
         user32.RegisterClassW(ctypes.byref(wc))
-
-        icon_path = _icon_path()
-        if icon_path is not None and icon_path.suffix.lower() == ".ico":
-            self._hicon = user32.LoadImageW(
-                None,
-                str(icon_path),
-                _IMAGE_ICON,
-                0,
-                0,
-                _LR_LOADFROMFILE | _LR_DEFAULTSIZE,
-            )
 
         area_x, area_y, area_w, area_h = self._work_area()
         width = int(WIDTH * self._scale)
         height = int(HEIGHT * self._scale)
         self._w, self._h = width, height
+        if os.environ.get("IPHOTO_SPLASH_DEBUG"):
+            try:
+                Path(os.environ.get("TEMP", "."), "iphoto_splash_debug.txt").write_text(
+                    f"aware={self._process_is_dpi_aware()} scale={self._scale} "
+                    f"size={width}x{height} work={area_w}x{area_h}\n",
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
         self._hwnd = user32.CreateWindowExW(
             _WS_EX_TOPMOST | _WS_EX_TOOLWINDOW,
             self._class_name,
@@ -248,6 +397,12 @@ class NativeSplash:
         )
         if not self._hwnd:
             raise OSError("CreateWindowExW failed")
+
+        # Rounded card corners without a layered window: clip the window itself.
+        radius = int(CORNER_RADIUS * self._scale) * 2
+        region = gdi32.CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius)
+        user32.SetWindowRgn(self._hwnd, region, True)
+
         user32.ShowWindow(self._hwnd, _SW_SHOW)
         user32.SetWindowPos(self._hwnd, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE)
         user32.SetTimer(self._hwnd, _TIMER_ID, _TIMER_MS, None)
@@ -256,9 +411,18 @@ class NativeSplash:
         if msg == _WM_PAINT:
             self._paint(hwnd)
             return 0
-        if msg == _WM_TIMER:
-            self._phase = (self._phase + 1) % 40
+        if msg == _WM_STATE:
             user32.InvalidateRect(hwnd, None, False)
+            return 0
+        if msg == _WM_TIMER:
+            # Ease towards the last milestone so the number and the hairline keep
+            # moving between the coarse start-up stages.
+            if self._progress < self._target:
+                self._progress = min(
+                    self._target,
+                    self._progress + max(0.4, (self._target - self._progress) * 0.12),
+                )
+                user32.InvalidateRect(hwnd, None, False)
             return 0
         if msg == _WM_CLOSE:
             user32.KillTimer(hwnd, _TIMER_ID)
@@ -274,58 +438,270 @@ class NativeSplash:
             wintypes.LPARAM(lparam),
         )
 
-    def _text(self, hdc, text: str, x: int, y: int, size: int, color: int, bold: bool = False) -> None:
+    # ---------------------------------------------------------------- drawing
+    @staticmethod
+    def _rgb(colour: int) -> int:
+        """COLORREF (0x00BBGGRR) from a 0xRRGGBB constant."""
+
+        red = (colour >> 16) & 0xFF
+        green = (colour >> 8) & 0xFF
+        blue = colour & 0xFF
+        return red | (green << 8) | (blue << 16)
+
+    def _fill_rect(self, hdc, colour: int, rect: tuple[int, int, int, int]) -> None:
+        brush = gdi32.CreateSolidBrush(self._rgb(colour))
+        old = gdi32.SelectObject(hdc, brush)
+        gdi32.RoundRect(hdc, rect[0], rect[1], rect[2], rect[3], 0, 0)
+        gdi32.SelectObject(hdc, old)
+        gdi32.DeleteObject(brush)
+
+    def _vertical_gradient(self, hdc, top: int, bottom: int, rect: tuple[int, int, int, int]) -> None:
+        """Fill *rect* with a top→bottom gradient using GDI's GradientFill."""
+
+        if msimg32 is None:  # pragma: no cover - defensive
+            self._fill_rect(hdc, top, rect)
+            return
+        verts = (_TRIVERTEX * 2)()
+        verts[0].x = rect[0]
+        verts[0].y = rect[1]
+        verts[0].Red = ((top >> 16) & 0xFF) * 257
+        verts[0].Green = ((top >> 8) & 0xFF) * 257
+        verts[0].Blue = (top & 0xFF) * 257
+        verts[0].Alpha = 0
+        verts[1].x = rect[2]
+        verts[1].y = rect[3]
+        verts[1].Red = ((bottom >> 16) & 0xFF) * 257
+        verts[1].Green = ((bottom >> 8) & 0xFF) * 257
+        verts[1].Blue = (bottom & 0xFF) * 257
+        verts[1].Alpha = 0
+        gradient = (_GRADIENT_RECT * 1)()
+        gradient[0].UpperLeft = 0
+        gradient[0].LowerRight = 1
+        msimg32.GradientFill(hdc, verts, 2, gradient, 1, _GRADIENT_FILL_RECT_V)
+
+    def _font(self, hdc, size: int, colour: int, *, weight: int = 400):
         font = gdi32.CreateFontW(
-            -size, 0, 0, 0, 700 if bold else 400, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI"
+            -int(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI"
         )
         old = gdi32.SelectObject(hdc, font)
-        gdi32.SetTextColor(hdc, color)
-        rect = wintypes.RECT(x, y, self._w - int(36 * self._scale), y + size + 14)
-        user32.DrawTextW(
-            hdc, text, -1, ctypes.byref(rect),
-            _DT_LEFT | _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX,
-        )
-        gdi32.SelectObject(hdc, old)
-        gdi32.DeleteObject(font)
+        gdi32.SetTextColor(hdc, self._rgb(colour))
+        return font, old
+
+    def _measure(self, hdc, text: str) -> int:
+        size = _SIZE()
+        gdi32.GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(size))
+        return size.cx
+
+    def _draw_text(
+        self,
+        hdc,
+        text: str,
+        x: int,
+        y: int,
+        size: int,
+        colour: int,
+        *,
+        weight: int = 400,
+        align: str = "left",
+        right: int | None = None,
+        spaced: bool = False,
+    ) -> None:
+        """Draw one line; *spaced* widens the tracking like the reference card."""
+
+        if spaced:
+            text = " ".join(text)
+        font, old = self._font(hdc, size, colour, weight=weight)
+        try:
+            if align == "right" and right is not None:
+                rect = wintypes.RECT(x, y, right, y + int(size * 1.6))
+                flags = _DT_RIGHT | _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX
+            elif align == "center":
+                rect = wintypes.RECT(x, y, right if right is not None else self._w, y + int(size * 1.6))
+                flags = _DT_CENTER | _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX
+            else:
+                rect = wintypes.RECT(x, y, self._w - int(24 * self._scale), y + int(size * 1.6))
+                flags = _DT_LEFT | _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX
+            user32.DrawTextW(hdc, text, -1, ctypes.byref(rect), flags)
+        finally:
+            gdi32.SelectObject(hdc, old)
+            gdi32.DeleteObject(font)
+
+    def _draw_brand(self, hdc, letters: str, x: int, y: int, size: int, colour: int) -> int:
+        """Draw the wordmark letter by letter; returns the total advance width."""
+
+        font, old = self._font(hdc, size, colour, weight=300)
+        try:
+            cursor = x
+            gap = int(size * 0.18)
+            for index, letter in enumerate(letters):
+                width = self._measure(hdc, letter)
+                rect = wintypes.RECT(
+                    cursor, y, cursor + width + gap, y + int(size * 1.2)
+                )
+                user32.DrawTextW(
+                    hdc,
+                    letter,
+                    -1,
+                    ctypes.byref(rect),
+                    _DT_LEFT | _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX,
+                )
+                cursor += width + gap
+            return cursor - x - gap
+        finally:
+            gdi32.SelectObject(hdc, old)
+            gdi32.DeleteObject(font)
 
     def _paint(self, hwnd) -> None:
         ps = _PAINTSTRUCT()
         hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))
         try:
             gdi32.SetBkMode(hdc, _TRANSPARENT)
-
+            colours = self._colors
             s = self._scale
-            left = int(36 * s)
-            top = int(34 * s)
-            if self._hicon:
-                user32.DrawIconEx(hdc, left, top, self._hicon, int(56 * s), int(56 * s), 0, None, _DI_NORMAL)
-            top += int(64 * s)
 
-            self._text(hdc, "iPhoto", left, top, int(30 * s), 0x1F1F1F, bold=True)
-            top += int(44 * s)
-            self._text(hdc, "本地照片库", left, top, int(15 * s), 0x3B5E7B, bold=True)
-            top += int(30 * s)
-            self._text(hdc, "正在启动…", left, top, int(13 * s), 0x8C857C)
-
-            # Thin progress bar: a rounded track with a segment sweeping across it.
-            bar_y = self._h - int(58 * s)
-            bar_h = max(3, int(4 * s))
-            track = gdi32.CreateSolidBrush(0xE9EFEF)
-            old_brush = gdi32.SelectObject(hdc, track)
-            gdi32.RoundRect(hdc, left, bar_y, self._w - left, bar_y + bar_h, 4, 4)
+            self._vertical_gradient(
+                hdc, colours["card_top"], colours["card_bottom"], (0, 0, self._w, self._h)
+            )
+            pen = gdi32.CreatePen(0, max(1, int(s)), self._rgb(colours["border"]))
+            old_pen = gdi32.SelectObject(hdc, pen)
+            null_brush = gdi32.GetStockObject(5)  # NULL_BRUSH
+            old_brush = gdi32.SelectObject(hdc, null_brush)
+            gdi32.RoundRect(
+                hdc,
+                1,
+                1,
+                self._w - 1,
+                self._h - 1,
+                int(CORNER_RADIUS * s) * 2,
+                int(CORNER_RADIUS * s) * 2,
+            )
             gdi32.SelectObject(hdc, old_brush)
-            gdi32.DeleteObject(track)
+            gdi32.SelectObject(hdc, old_pen)
+            gdi32.DeleteObject(pen)
 
-            span = self._w - 2 * left
-            chunk = span // 4
-            position = int((span - chunk) * (self._phase / 39.0))
-            fill = gdi32.CreateSolidBrush(0x3B5E7B)
-            old_brush = gdi32.SelectObject(hdc, fill)
-            gdi32.RoundRect(hdc, left + position, bar_y, left + position + chunk, bar_y + bar_h, 4, 4)
-            gdi32.SelectObject(hdc, old_brush)
-            gdi32.DeleteObject(fill)
+            pad = int(40 * s)
 
-            self._text(hdc, "数据仅在本机处理，不上传服务器", left, self._h - int(40 * s), int(11 * s), 0xA09A90)
+            # --- header: product tag on the left, build channel on the right
+            self._draw_text(hdc, "IPHOTO", pad, int(28 * s), int(10 * s), colours["desc"], spaced=True)
+            self._draw_text(
+                hdc,
+                "LOCAL LIBRARY",
+                pad,
+                int(28 * s),
+                int(10 * s),
+                colours["desc"],
+                align="right",
+                right=self._w - pad,
+                spaced=True,
+            )
+
+            # --- centre: wordmark that fills with gold as start-up advances
+            brand = "iPhoto"
+            brand_size = int(64 * s)
+            words = self._draw_brand  # local alias for readability
+            # Measure first: the fill clip needs the wordmark's span.
+            measuring_font, old_font = self._font(hdc, brand_size, colours["brand"], weight=300)
+            gap = int(brand_size * 0.18)
+            brand_width = sum(self._measure(hdc, letter) for letter in brand) + gap * (len(brand) - 1)
+            gdi32.SelectObject(hdc, old_font)
+            gdi32.DeleteObject(measuring_font)
+
+            brand_x = (self._w - brand_width) // 2
+            brand_y = int(self._h * 0.30)
+            words(hdc, brand, brand_x, brand_y, brand_size, colours["brand"])
+
+            filled = int(brand_width * min(100.0, max(0.0, self._progress)) / 100.0)
+            if filled > 0:
+                saved = gdi32.CreateRectRgn(0, 0, 0, 0)
+                had_clip = gdi32.GetClipRgn(hdc, saved)
+                gdi32.IntersectClipRect(
+                    hdc,
+                    brand_x,
+                    brand_y - int(10 * s),
+                    brand_x + filled,
+                    brand_y + int(brand_size * 1.3),
+                )
+                words(hdc, brand, brand_x, brand_y, brand_size, colours["gold"])
+                gdi32.SelectClipRgn(hdc, saved if had_clip == 1 else None)
+                gdi32.DeleteObject(saved)
+
+            status = self._status or "正在启动…"
+            english = _status_english(status)
+            self._draw_text(
+                hdc,
+                english,
+                pad,
+                brand_y + int(brand_size * 1.35),
+                int(11 * s),
+                colours["desc"],
+                align="center",
+                right=self._w - pad,
+                spaced=True,
+            )
+
+            # --- footer: hairline track, gold fill, travelling dot, percent
+            track_y = self._h - int(62 * s)
+            self._fill_rect(hdc, colours["track"], (pad, track_y, self._w - pad, track_y + max(2, int(2 * s))))
+
+            span = self._w - 2 * pad
+            percent = min(100.0, max(0.0, self._progress))
+            filled_width = int(span * percent / 100.0)
+            if filled_width > 0:
+                self._fill_rect(
+                    hdc,
+                    colours["gold"],
+                    (pad, track_y, pad + max(filled_width, 2), track_y + max(2, int(2 * s))),
+                )
+                dot = max(5, int(6 * s))
+                dot_x = pad + filled_width
+                brush = gdi32.CreateSolidBrush(self._rgb(colours["gold"]))
+                old = gdi32.SelectObject(hdc, brush)
+                gdi32.Ellipse(
+                    hdc,
+                    dot_x - dot // 2,
+                    track_y - dot // 2 + max(1, int(s)),
+                    dot_x + dot // 2,
+                    track_y + dot // 2 + max(1, int(s)),
+                )
+                gdi32.SelectObject(hdc, old)
+                gdi32.DeleteObject(brush)
+
+            meta_y = track_y + int(14 * s)
+            self._draw_text(
+                hdc, status.rstrip("…"), pad, meta_y, int(11 * s), colours["desc"]
+            )
+
+            percent_text = str(int(round(percent)))
+            symbol = "%"
+            number_size = int(17 * s)
+            symbol_size = int(10 * s)
+            font, old = self._font(hdc, number_size, colours["gold"], weight=300)
+            number_width = self._measure(hdc, percent_text)
+            gdi32.SelectObject(hdc, old)
+            gdi32.DeleteObject(font)
+            font, old = self._font(hdc, symbol_size, colours["desc"])
+            symbol_width = self._measure(hdc, symbol)
+            gdi32.SelectObject(hdc, old)
+            gdi32.DeleteObject(font)
+
+            number_x = self._w - pad - symbol_width - number_width
+            self._draw_text(
+                hdc,
+                percent_text,
+                number_x,
+                meta_y - int(6 * s),
+                number_size,
+                colours["gold"],
+                weight=300,
+            )
+            self._draw_text(
+                hdc,
+                symbol,
+                self._w - pad - symbol_width,
+                meta_y,
+                symbol_size,
+                colours["desc"],
+            )
         finally:
             user32.EndPaint(hwnd, ctypes.byref(ps))
 

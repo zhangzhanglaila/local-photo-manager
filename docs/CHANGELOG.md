@@ -73,6 +73,20 @@ into the photo folder.*
 
 ### Startup
 
+- The splash now follows the WeFlow startup card the user pointed at: a card
+  with a hairline progress line, a travelling gold dot, a large percentage, a
+  letter-fill wordmark and a muted all-caps status line over the localised one.
+  Both implementations were rebuilt: the Win32 card (painted before Qt loads)
+  and the Qt fallback.
+- Progress is real rather than a sweeping animation: `gui/main.py` reports
+  milestones to the splash (`正在初始化组件…`, `正在打开照片库…`, `正在加载照片…`),
+  the Win32 card eases the number towards each milestone between stages, and the
+  Qt fallback mirrors the same text and percentage.
+- The card follows the theme: it reads `ui.theme` from settings (and the Windows
+  app theme for `system`) before Qt exists, so a dark-mode user gets the dark
+  card. DPI awareness is now detected properly, so the card is drawn crisply
+  instead of being stretched by Windows.
+
 - The main window is no longer shown before it is ready. It used to appear the
   moment `MainWindow` was constructed, while the start-up stages were still
   binding the library and loading the sidebar — an album-less window whose

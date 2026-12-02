@@ -576,6 +576,20 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
         if overlay.isVisible():
             app.processEvents()
 
+    def _report(percent: int, text: str | None = None) -> None:
+        """Advance the splash/overlay progress to a real start-up milestone."""
+
+        if text and overlay.isVisible():
+            overlay.set_message(text)
+        if splash is None:
+            return
+        try:
+            splash.set_progress(percent, text)
+        except Exception:  # noqa: BLE001 - feedback must never block start-up
+            _logger.debug("could not update splash progress", exc_info=True)
+
+    _report(6, "正在加载界面…")
+
     # ⭐ 关键修改：先连接信号，再启动扫描，避免信号丢失
     def _connect_scan_signals() -> None:
         """在启动任何扫描之前连接信号。"""
@@ -630,8 +644,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
 
     def _step1_create_coordinator() -> None:
         try:
-            overlay.set_message(tr("startup.init_components"))
-            _pump_ui()
+            _report(14, "正在初始化组件…")
             _logger.info("startup step 1: creating MainCoordinator")
             coordinator = MainCoordinator(window, context)
             window.set_coordinator(coordinator)
@@ -644,8 +657,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
     def _step2_connect_signals_first() -> None:
         """⚠️ 重要：在 resume_startup_tasks 之前连接扫描信号。"""
         try:
-            overlay.set_message("初始化信号...")
-            _pump_ui()
+            _report(26, "正在连接扫描服务…")
             _logger.info("startup step 2: connecting scan signals BEFORE opening library")
 
             # 先连接 overlay 的扫描信号
@@ -678,12 +690,10 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
     def _step3_check_first_launch() -> None:
         """检查是否首次启动。"""
         try:
-            overlay.set_message("检查配置...")
-            _pump_ui()
+            _report(34, "正在检查配置…")
             _logger.info("startup step 3: checking first launch")
             if context.needs_workspace_config():
-                overlay.set_message("配置工作目录...")
-                _pump_ui()
+                _report(38, "正在准备首次配置…")
                 _logger.info("startup step 3: workspace configuration needed")
                 context.show_welcome_wizard()
             QTimer.singleShot(0, _advance)
@@ -696,8 +706,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
         try:
             nonlocal _scan_finished
 
-            overlay.set_message(tr("startup.opening_library"))
-            _pump_ui()
+            _report(45, "正在打开照片库…")
             _logger.info("startup step 4: opening library")
 
             # 打开库（同步完成路径绑定，随后启动后台扫描）
@@ -793,8 +802,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
                 _reveal_window()
                 return
 
-            overlay.set_message(tr("startup.loading_photos"))
-            _pump_ui()
+            _report(88, "正在加载照片…")
             coordinator = coordinator_ref[0]
 
             # 检查是否有有效的相册路径参数

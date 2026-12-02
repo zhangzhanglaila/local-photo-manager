@@ -1,0 +1,59 @@
+"""The startup card: status wording, percentage clamping and theming."""
+
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("PySide6.QtWidgets", reason="the GUI suite needs Qt")
+
+from iPhoto.gui.ui.widgets import native_splash  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("正在加载界面…", "PREPARING WINDOW"),
+        ("正在打开照片库…", "OPENING LIBRARY"),
+        ("正在加载照片…", "LOADING PHOTOS"),
+        ("正在检查配置…", "LOADING CONFIGURATION"),
+        ("启动完成", "READY"),
+        ("翻了个白眼", "PROCESSING"),
+    ],
+)
+def test_status_line_is_localised_to_the_card_language(status: str, expected: str) -> None:
+    assert native_splash._status_english(status) == expected
+
+
+def test_progress_is_clamped_and_ignores_junk(qapp) -> None:
+    splash = native_splash.NativeSplash()
+
+    splash.set_progress(150)
+    assert splash._target == 100.0
+
+    splash.set_progress(-20)
+    assert splash._target == 0.0
+
+    splash.set_progress(42.5)
+    assert splash._target == 42.5
+
+    splash.set_progress("not a number")  # type: ignore[arg-type]
+    assert splash._target == 42.5, "a bad value must not change the bar"
+
+
+def test_dark_theme_preference_selects_the_dark_palette(monkeypatch) -> None:
+    monkeypatch.setattr(native_splash, "_settings_theme", lambda: "dark")
+    monkeypatch.setattr(native_splash, "_system_is_dark", lambda: False)
+    assert native_splash._palette() is native_splash.DARK
+
+    monkeypatch.setattr(native_splash, "_settings_theme", lambda: "light")
+    assert native_splash._palette() is native_splash.LIGHT
+
+    monkeypatch.setattr(native_splash, "_settings_theme", lambda: "system")
+    monkeypatch.setattr(native_splash, "_system_is_dark", lambda: True)
+    assert native_splash._palette() is native_splash.DARK
+
+
+def test_status_text_is_kept_for_the_metadata_row(qapp) -> None:
+    splash = native_splash.NativeSplash()
+    splash.set_status("正在打开照片库…")
+    assert splash._status == "正在打开照片库…"
