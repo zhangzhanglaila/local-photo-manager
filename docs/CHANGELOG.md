@@ -163,6 +163,12 @@ into the photo folder.*
   letter-fill wordmark and a muted all-caps status line over the localised one.
   Both implementations were rebuilt: the Win32 card (painted before Qt loads)
   and the Qt fallback.
+- **The card's type is a step larger.** The reference's own sizes (10 / 72 / 10 /
+  11 / 15) read small on a 1.5x display, so every label went up ~10 %: header and
+  status 11 px, wordmark 80 px, metadata 12 px, percentage 17 px with an 11 px
+  sign. Rendered ink still lands in the right bands — header 57–64, wordmark
+  158–217, status 245–252, hairline 336, percentage 353–364 — so the rhythm is
+  unchanged, only the type grew. The Qt fallback follows the same step.
 - **The card now floats.** It had no shadow at all: GDI cannot paint outside a
   window region and a plain popup has no per-pixel alpha, so the card sat on the
   desktop with a hard edge. The shadow is a second, *layered* window

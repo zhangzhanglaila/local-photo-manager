@@ -93,10 +93,10 @@ class SplashScreen(QWidget):
         self._font_header.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.4)
         self._font_status = QFont("Segoe UI", 8)
         self._font_status.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.8)
-        self._font_brand = QFont("Segoe UI", 54)
+        self._font_brand = QFont("Segoe UI", 60)
         self._font_brand.setWeight(QFont.Weight.Light)
-        self._font_meta = QFont("Segoe UI", 8)
-        self._font_percent = QFont("Segoe UI", 11)
+        self._font_meta = QFont("Segoe UI", 9)
+        self._font_percent = QFont("Segoe UI", 13)
         self._font_percent.setWeight(QFont.Weight.Light)
         self._font_symbol = QFont("Segoe UI", 8)
 

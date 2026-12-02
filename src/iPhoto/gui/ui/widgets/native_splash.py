@@ -74,23 +74,23 @@ CORNER_RADIUS = 18
 #: came out of a 640x380 / 40 px layout that hugged its edges: every element sat
 #: closer to the border than the reference's flex layout puts it.
 PAD = 54
-HEADER_SIZE = 10.0
+HEADER_SIZE = 11.0
 #: Box top for the header row; the 10 px line is centred in a 16 px box, so its
 #: centre lands at 60 - the reference's header row centre (54 + half a line).
 HEADER_Y = 52
-BRAND_SIZE = 72.0
+BRAND_SIZE = 80.0
 #: Box top for the wordmark. ``DrawTextW`` centres the 72 px line in a 1.2x box,
 #: which puts the glyph tops at ~144, where the reference's centred block starts.
 BRAND_Y = 136
-STATUS_SIZE = 10.0
+STATUS_SIZE = 11.0
 STATUS_Y = 240
 #: Track top = HEIGHT - TRACK_BOTTOM_GAP; the reference's footer ends at 54 px from
 #: the bottom edge and is 30 px tall.
 TRACK_BOTTOM_GAP = 84
 META_GAP = 12
-META_SIZE = 11.0
-NUMBER_SIZE = 15.0
-SYMBOL_SIZE = 10.0
+META_SIZE = 12.0
+NUMBER_SIZE = 17.0
+SYMBOL_SIZE = 11.0
 
 #: Room reserved around the card for its drop shadow, in CSS pixels. The reference
 #: stacks ``0 12px 28px`` and ``0 3px 10px`` under the card; a 28 px blur reaches
