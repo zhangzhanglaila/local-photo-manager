@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from PySide6.QtCore import QObject, Signal, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal, Qt
 from PySide6.QtGui import QColor, QPalette, QGuiApplication
 
 from ...settings import SettingsManager
@@ -201,6 +201,29 @@ class ThemeManager(QObject):
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, colors.window_background)
 
         app.setPalette(palette)
+        ThemeManager._wake_styled_widgets(app)
+
+    @staticmethod
+    def _wake_styled_widgets(app: QGuiApplication) -> None:
+        """Deliver ``PaletteChange`` to the widgets Qt deliberately skipped.
+
+        ``QApplication.setPalette`` only reaches top-level windows and widgets
+        that carry no palette of their own. A style sheet sets ``WA_SetPalette``,
+        so every styled widget *below* a window was silently left out - which is
+        why the gallery strip kept the dark background in a light window, the
+        search field kept the dark fill and the sidebar footer labels kept the
+        old tint after a theme switch. Those handlers all read the palette when
+        they run, so sending them the event Qt withheld is enough to re-theme
+        them exactly once per switch.
+        """
+
+        event = QEvent(QEvent.Type.PaletteChange)
+        for widget in app.allWidgets():
+            if widget.isWindow():
+                continue
+            if not widget.testAttribute(Qt.WidgetAttribute.WA_SetPalette):
+                continue
+            QCoreApplication.sendEvent(widget, event)
 
     @staticmethod
     def _mix(first: QColor, second: QColor, ratio: float) -> QColor:

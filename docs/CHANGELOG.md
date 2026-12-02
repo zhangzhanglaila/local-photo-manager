@@ -13,13 +13,26 @@ into the photo folder.*
 
 ### Theme
 
+- **Theme switches now reach every styled widget, not just the windows.** This was
+  the root cause behind "点了浅色背景还是黑的" and its mirror image in dark mode.
+  `QApplication.setPalette` only delivers `PaletteChange` to top-level windows and
+  to widgets that carry no palette of their own, and *any* style sheet sets
+  `WA_SetPalette` — so every styled widget inside a window was skipped. Measured
+  with a plain `QWidget` + `setStyleSheet` nested two levels below a window: zero
+  palette events, palette stuck at `#efefef`. `ThemeManager._apply_palette` now
+  broadcasts the event to exactly those widgets after `setPalette`, so their
+  handlers rebuild the sheets from the new palette. Measured on a parented
+  `GalleryGridView`: under the old code the strip stayed `#151516` in a light
+  window; now it follows `#f8f8f9` ↔ `#151516`, and the search field
+  `#dfdfe1` ↔ `#303032`. Regression test: `tests/test_theme_switch_propagation.py`.
 - The gallery strip beside the photos (where the timeline rail lives) kept the
   *other* theme's colour after a switch: light window with a dark strip, dark
   window with a light one. `GalleryGridView.changeEvent` was decorated
   `@staticmethod` while taking `(self, event)`, so Qt's call raised and the handler
   never ran; the viewport palette and the `QListView { background-color: ... }` rule
   therefore stayed at the colour they had when the view was created. The handler is
-  a normal method again and the strip follows every palette change.
+  a normal method again — necessary, but not sufficient on its own: the parented
+  grid still got no event until the broadcast above existed.
 - The timeline rail's own colours follow the theme too. Its track, ticks and year
   labels were fixed light-theme greys (`60, 60, 67` at 55/70/150 alpha), which are
   invisible on a dark window; `rail_colors()` now derives them from the palette
