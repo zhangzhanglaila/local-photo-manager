@@ -51,7 +51,8 @@ _TIMER_MS = 33
 _EASING_TAU = 0.55
 #: Upper bound on the visible speed (%/s), so a big milestone cannot sweep past.
 _MAX_RATE_PER_SECOND = 40.0
-_GRADIENT_FILL_RECT_V = 0
+#: GRADIENT_FILL_RECT_V is 1; 0 is the horizontal mode.
+_GRADIENT_FILL_RECT_V = 1
 
 WIDTH = 640
 HEIGHT = 380
@@ -139,6 +140,35 @@ class _GRADIENT_RECT(ctypes.Structure):
     _fields_ = [("UpperLeft", ctypes.c_ulong), ("LowerRight", ctypes.c_ulong)]
 
 
+class _BLENDFUNCTION(ctypes.Structure):
+    _fields_ = [
+        ("BlendOp", ctypes.c_ubyte),
+        ("BlendFlags", ctypes.c_ubyte),
+        ("SourceConstantAlpha", ctypes.c_ubyte),
+        ("AlphaFormat", ctypes.c_ubyte),
+    ]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", ctypes.c_long),
+        ("biHeight", ctypes.c_long),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", ctypes.c_long),
+        ("biYPelsPerMeter", ctypes.c_long),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class _BITMAPINFO(ctypes.Structure):
+    _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 try:
@@ -213,6 +243,22 @@ if msimg32 is not None:
         wintypes.ULONG,
     ]
     msimg32.GradientFill.restype = wintypes.BOOL
+    # AlphaBlend paints the soft glow: Qt draws it as a radial gradient with an
+    # alpha ramp, which GDI can only reproduce through a premultiplied DIB.
+    msimg32.AlphaBlend.argtypes = [
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        _BLENDFUNCTION,
+    ]
+    msimg32.AlphaBlend.restype = wintypes.BOOL
+gdi32.CreateDIBSection.argtypes = [
+    wintypes.HDC, ctypes.POINTER(_BITMAPINFO), wintypes.UINT,
+    ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
+]
+gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+gdi32.SaveDC.argtypes = [wintypes.HDC]
+gdi32.SaveDC.restype = ctypes.c_int
+gdi32.RestoreDC.argtypes = [wintypes.HDC, ctypes.c_int]
 gdi32.CreateFontW.argtypes = [
     ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
     wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
@@ -459,7 +505,7 @@ class NativeSplash:
         wc.style = _CS_HREDRAW | _CS_VREDRAW
         wc.lpfnWndProc = ctypes.cast(self._wndproc, ctypes.c_void_p)
         wc.hInstance = instance
-        wc.hbrBackground = gdi32.CreateSolidBrush(self._colors["card_top"])
+        wc.hbrBackground = gdi32.CreateSolidBrush(self._rgb(self._colors["card_top"]))
         wc.lpszClassName = self._class_name
         user32.RegisterClassW(ctypes.byref(wc))
 
@@ -521,7 +567,7 @@ class NativeSplash:
             self._backbuffer = gdi32.CreateCompatibleBitmap(screen, self._w, self._h)
             if not self._memdc or not self._backbuffer:
                 return
-            old = gdi32.SelectObject(self._memdc, self._backbuffer)
+            gdi32.SelectObject(self._memdc, self._backbuffer)
             colours = self._colors
             s = self._scale
 
@@ -529,31 +575,9 @@ class NativeSplash:
                 self._memdc, colours["card_top"], colours["card_bottom"], (0, 0, self._w, self._h)
             )
 
-            # Soft ambient glow behind the wordmark: concentric ellipses blending
-            # from the card colour to a barely-visible warm tint.
-            centre_x = self._w // 2
-            centre_y = int(self._h * 0.40)
-            radius = int(self._w * 0.46)
-            tint = colours["gold_light"]
-            base = colours["card_top"]
-            steps = 26
-            for step in range(steps, 0, -1):
-                fraction = step / steps
-                blend = (1.0 - fraction) ** 2 * 0.14
-                colour = self._blend(base, tint, blend)
-                rx = int(radius * fraction)
-                ry = int(radius * 0.62 * fraction)
-                brush = gdi32.CreateSolidBrush(self._rgb(colour))
-                previous = gdi32.SelectObject(self._memdc, brush)
-                gdi32.Ellipse(
-                    self._memdc,
-                    centre_x - rx,
-                    centre_y - ry,
-                    centre_x + rx,
-                    centre_y + ry,
-                )
-                gdi32.SelectObject(self._memdc, previous)
-                gdi32.DeleteObject(brush)
+            # Soft ambient glow behind the wordmark, the same radial alpha ramp
+            # the Qt card paints.
+            self._paint_glow(self._memdc, colours)
 
             pen = gdi32.CreatePen(0, max(1, int(s)), self._rgb(colours["border"]))
             previous_pen = gdi32.SelectObject(self._memdc, pen)
@@ -570,9 +594,81 @@ class NativeSplash:
             gdi32.SelectObject(self._memdc, previous_brush)
             gdi32.SelectObject(self._memdc, previous_pen)
             gdi32.DeleteObject(pen)
-            gdi32.SelectObject(self._memdc, old)
+            # The back buffer must stay selected in ``_memdc``: ``_paint`` blits
+            # from this DC on every frame. Restoring the previous bitmap left the
+            # DC holding a 1x1 placeholder, so the per-frame BitBlt copied nothing
+            # and the window showed only its flat background brush - the card lost
+            # the gradient and the glow, which is why it looked like a different
+            # design from the Qt fallback.
         finally:
             user32.ReleaseDC(self._hwnd, screen)
+
+    def _paint_glow(self, hdc, colours) -> None:
+        """Paint the soft radial glow behind the wordmark.
+
+        The Qt card draws it as a ``QRadialGradient`` from ``gold_light`` at 14 %
+        alpha to transparent, so GDI needs a real alpha ramp. The previous version
+        painted 26 concentric ellipses in *solid* colours; the outermost one is
+        the card colour, so it covered the gradient with a flat disc and only the
+        innermost rings were tinted, which is why the native card looked washed
+        out next to the Qt one.
+        """
+
+        if msimg32 is None:  # pragma: no cover - defensive
+            return
+        size = 64
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = size
+        bmi.bmiHeader.biHeight = -size
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = 0  # BI_RGB
+        bits = ctypes.c_void_p()
+        bitmap = gdi32.CreateDIBSection(hdc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not bitmap or not bits:
+            return
+        try:
+            tint = colours["gold_light"]
+            red = (tint >> 16) & 0xFF
+            green = (tint >> 8) & 0xFF
+            blue = tint & 0xFF
+            buffer = (ctypes.c_ubyte * (size * size * 4)).from_address(bits.value)
+            centre = (size - 1) / 2.0
+            for y in range(size):
+                dy = (y - centre) / centre
+                for x in range(size):
+                    dx = (x - centre) / centre
+                    alpha = 0.14 * max(0.0, 1.0 - (dx * dx + dy * dy) ** 0.5)
+                    index = (y * size + x) * 4
+                    buffer[index] = int(blue * alpha)  # premultiplied BGRA
+                    buffer[index + 1] = int(green * alpha)
+                    buffer[index + 2] = int(red * alpha)
+                    buffer[index + 3] = int(alpha * 255)
+            memdc = gdi32.CreateCompatibleDC(hdc)
+            previous = gdi32.SelectObject(memdc, bitmap)
+            blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER with per-pixel alpha
+            radius_x = int(self._w * 0.46)
+            radius_y = int(radius_x * 0.62)
+            centre_x = self._w // 2
+            centre_y = int(self._h * 0.40)
+            msimg32.AlphaBlend(
+                hdc,
+                centre_x - radius_x,
+                centre_y - radius_y,
+                radius_x * 2,
+                radius_y * 2,
+                memdc,
+                0,
+                0,
+                size,
+                size,
+                blend,
+            )
+            gdi32.SelectObject(memdc, previous)
+            gdi32.DeleteDC(memdc)
+        finally:
+            gdi32.DeleteObject(bitmap)
 
     @staticmethod
     def _blend(first: int, second: int, ratio: float) -> int:
@@ -591,12 +687,15 @@ class NativeSplash:
             except OSError:
                 pass
         self._font_cache.clear()
-        if getattr(self, "_backbuffer", None):
-            gdi32.DeleteObject(self._backbuffer)
-            self._backbuffer = None
+        # The DC must go before its bitmap: the bitmap stays selected in it for
+        # the DC's whole life (``_paint`` blits from it), and deleting a selected
+        # object fails and leaks.
         if getattr(self, "_memdc", None):
             gdi32.DeleteDC(self._memdc)
             self._memdc = None
+        if getattr(self, "_backbuffer", None):
+            gdi32.DeleteObject(self._backbuffer)
+            self._backbuffer = None
 
     def _on_message(self, hwnd, msg, wparam, lparam):
         if msg == _WM_PAINT:
@@ -653,7 +752,12 @@ class NativeSplash:
     def _fill_rect(self, hdc, colour: int, rect: tuple[int, int, int, int]) -> None:
         brush = gdi32.CreateSolidBrush(self._rgb(colour))
         old = gdi32.SelectObject(hdc, brush)
+        # A solid fill must not inherit the DC's pen: the stock pen is a 1 px
+        # black line, and ``RoundRect``/``Ellipse`` outline with it, which drew a
+        # black box around the hairline track and the gold dot.
+        old_pen = gdi32.SelectObject(hdc, gdi32.GetStockObject(8))  # NULL_PEN
         gdi32.RoundRect(hdc, rect[0], rect[1], rect[2], rect[3], 0, 0)
+        gdi32.SelectObject(hdc, old_pen)
         gdi32.SelectObject(hdc, old)
         gdi32.DeleteObject(brush)
 
@@ -744,7 +848,10 @@ class NativeSplash:
         font, old = self._font(hdc, size, colour, weight=300)
         try:
             cursor = x
-            gap = int(size * 0.18)
+            # No extra tracking: the Qt card draws the wordmark as one run, and
+            # the 18 % gaps this used to add made the native wordmark a third
+            # wider than the reference.
+            gap = -int(size * 0.022)
             for index, letter in enumerate(letters):
                 width = self._measure(hdc, letter)
                 rect = wintypes.RECT(
@@ -787,13 +894,19 @@ class NativeSplash:
             pad = int(40 * s)
 
             # --- header: product tag on the left, build channel on the right
-            self._draw_text(hdc, "IPHOTO", pad, int(28 * s), int(10 * s), colours["desc"], spaced=True)
+            # Sizes and offsets follow the Qt card (7 pt labels, 34 px baseline,
+            # 46 pt wordmark, 7 pt status), so both renderers draw the same card.
+            header_size = max(9, int(9.33 * s))
+            header_y = int(23.4 * s)
+            self._draw_text(
+                hdc, "IPHOTO", pad, header_y, header_size, colours["desc"], spaced=True
+            )
             self._draw_text(
                 hdc,
                 "LOCAL LIBRARY",
                 pad,
-                int(28 * s),
-                int(10 * s),
+                header_y,
+                header_size,
                 colours["desc"],
                 align="right",
                 right=self._w - pad,
@@ -802,23 +915,27 @@ class NativeSplash:
 
             # --- centre: wordmark that fills with gold as start-up advances
             brand = "iPhoto"
-            brand_size = int(64 * s)
+            brand_size = max(24, int(61.33 * s))
             words = self._draw_brand  # local alias for readability
-            # Measure first: the fill clip needs the wordmark's span.
-            measuring_font, old_font = self._font(hdc, brand_size, colours["brand"], weight=300)
-            gap = int(brand_size * 0.18)
-            brand_width = sum(self._measure(hdc, letter) for letter in brand) + gap * (len(brand) - 1)
+            # Measure first: the fill clip needs the wordmark's span. ``_font``
+            # hands back a *cached* font, so it must not be deleted here: doing
+            # that left a dangling handle in the cache and the wordmark then drew
+            # nothing at all.
+            _, old_font = self._font(hdc, brand_size, colours["brand"], weight=300)
+            brand_width = sum(self._measure(hdc, letter) for letter in brand)
             gdi32.SelectObject(hdc, old_font)
-            gdi32.DeleteObject(measuring_font)
 
             brand_x = (self._w - brand_width) // 2
-            brand_y = int(self._h * 0.30)
+            brand_y = int(122 * s)
             words(hdc, brand, brand_x, brand_y, brand_size, colours["brand"])
 
             filled = int(brand_width * min(100.0, max(0.0, self._progress)) / 100.0)
             if filled > 0:
-                saved = gdi32.CreateRectRgn(0, 0, 0, 0)
-                had_clip = gdi32.GetClipRgn(hdc, saved)
+                # SaveDC/RestoreDC instead of building a clip region by hand: the
+                # region version selected the saved region into the DC and then
+                # deleted it, which left the DC clipped to nothing and silently
+                # dropped everything drawn after the wordmark (the whole footer).
+                saved_state = gdi32.SaveDC(hdc)
                 gdi32.IntersectClipRect(
                     hdc,
                     brand_x,
@@ -827,8 +944,7 @@ class NativeSplash:
                     brand_y + int(brand_size * 1.3),
                 )
                 words(hdc, brand, brand_x, brand_y, brand_size, colours["gold"])
-                gdi32.SelectClipRgn(hdc, saved if had_clip == 1 else None)
-                gdi32.DeleteObject(saved)
+                gdi32.RestoreDC(hdc, saved_state)
 
             status = self._status or "正在启动…"
             english = _status_english(status)
@@ -836,8 +952,8 @@ class NativeSplash:
                 hdc,
                 english,
                 pad,
-                brand_y + int(brand_size * 1.35),
-                int(11 * s),
+                int(202.7 * s),
+                max(9, int(9.33 * s)),
                 colours["desc"],
                 align="center",
                 right=self._w - pad,
@@ -846,7 +962,7 @@ class NativeSplash:
 
             # --- footer: hairline track, gold fill, travelling dot, percent
             track_y = self._h - int(62 * s)
-            self._fill_rect(hdc, colours["track"], (pad, track_y, self._w - pad, track_y + max(2, int(2 * s))))
+            self._fill_rect(hdc, colours["track"], (pad, track_y, self._w - pad, track_y + max(3, int(2.67 * s))))
 
             span = self._w - 2 * pad
             percent = min(100.0, max(0.0, self._progress))
@@ -855,12 +971,13 @@ class NativeSplash:
                 self._fill_rect(
                     hdc,
                     colours["gold"],
-                    (pad, track_y, pad + max(filled_width, 2), track_y + max(2, int(2 * s))),
+                    (pad, track_y, pad + max(filled_width, 2), track_y + max(3, int(2.67 * s))),
                 )
                 dot = max(5, int(6 * s))
                 dot_x = pad + filled_width
                 brush = gdi32.CreateSolidBrush(self._rgb(colours["gold"]))
                 old = gdi32.SelectObject(hdc, brush)
+                old_pen = gdi32.SelectObject(hdc, gdi32.GetStockObject(8))  # NULL_PEN
                 gdi32.Ellipse(
                     hdc,
                     dot_x - dot // 2,
@@ -868,6 +985,7 @@ class NativeSplash:
                     dot_x + dot // 2,
                     track_y + dot // 2 + max(1, int(s)),
                 )
+                gdi32.SelectObject(hdc, old_pen)
                 gdi32.SelectObject(hdc, old)
                 gdi32.DeleteObject(brush)
 
@@ -892,7 +1010,7 @@ class NativeSplash:
                 hdc,
                 percent_text,
                 number_x,
-                meta_y - int(6 * s),
+                meta_y - int(8 * s),
                 number_size,
                 colours["gold"],
                 weight=300,

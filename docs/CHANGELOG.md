@@ -99,14 +99,31 @@ into the photo folder.*
   made two launches look different depending on how quickly the first paint
   arrived. The ambient glow behind the wordmark stays.
 - The Win32 card can no longer fail to appear because of an untyped handle.
-  `GradientFill` and the other GDI/User32 calls that take handles now declare
-  their argument types: ctypes marshals an untagged `HDC` as a 32-bit int, so a
-  handle above 2G raised `OverflowError` inside the splash thread on some
-  launches, the card silently fell back to the Qt one, and two launches could
-  look different. Cost stays out of the way: the gradient/glow/border are
-  rendered once into a memory DC (1.8 ms) and every frame is a BitBlt plus a few
-  text runs (2.6 ms median), fonts are cached instead of recreated per line, and
-  the card stops repainting once progress settles.
+  `GradientFill`, `AlphaBlend` and the other GDI/User32 calls that take handles
+  now declare their argument types: ctypes marshals an untagged `HDC` as a 32-bit
+  int, so a handle above 2G raised `OverflowError` inside the splash thread on
+  some launches and the card silently fell back to the Qt one. Cost stays out of
+  the way: the gradient/glow/border are rendered once into a memory DC and every
+  frame is a BitBlt plus a few text runs, fonts are cached instead of recreated
+  per line, and the card stops repainting once progress settles.
+- The Win32 card draws the same card as the Qt one. Five separate bugs had made
+  it a different design: the back buffer was deselected at the end of
+  `_build_background`, so `BitBlt` copied a 1x1 placeholder and the window showed
+  only its flat background brush (no gradient, no glow); the gradient used the
+  horizontal fill mode; the class brush received an RGB value where a `COLORREF`
+  is expected (red and blue swapped); the glow painted 26 *opaque* ellipses, so
+  the outermost one covered the gradient with a flat disc — it is now a radial
+  alpha ramp through `AlphaBlend`; and the label/wordmark/status metrics were
+  hand-guessed, so the wordmark was a third too wide and everything sat a few
+  pixels off. The metrics now follow the Qt card (7 pt labels, 46 pt wordmark,
+  34 px baseline, 22 px status row, 3 px track), and a capture of both renderers
+  agrees to within 1-3 px per element.
+- Also fixed while comparing the two renderers: the solid fills inherited the
+  stock black pen, so `RoundRect`/`Ellipse` outlined the progress line and the
+  gold dot in black; the wordmark's measuring pass deleted a *cached* font, which
+  left a dangling handle and made the wordmark draw nothing; and the gold-fill
+  clip was restored by selecting a region that was then deleted, which left the
+  DC clipped to nothing and silently dropped the whole footer.
 
 - The main window is no longer shown before it is ready. It used to appear the
   moment `MainWindow` was constructed, while the start-up stages were still
