@@ -86,12 +86,27 @@ into the photo folder.*
   app theme for `system`) before Qt exists, so a dark-mode user gets the dark
   card. DPI awareness is now detected properly, so the card is drawn crisply
   instead of being stretched by Windows.
-- The card now has the reference's ambient glow and entrance: content slides up
-  14 px and fades in over 700 ms, with a soft radial glow behind the wordmark.
-  Cost stays out of the way: the gradient/glow/border are rendered once into a
-  memory DC (1.8 ms) and every frame is a BitBlt plus a few text runs (2.6 ms
-  median), fonts are cached instead of recreated per line, and after the
-  entrance the card repaints at 15 fps and not at all once progress settles.
+- The eased progress is continuous. The step comes from the elapsed time
+  (exponential easing, capped at 40 %/s) instead of a fixed share of what is
+  left, and the bar is redrawn on every 33 ms tick while it moves, so a frame
+  the main thread delays — a heavy import holds the GIL — no longer leaves a
+  visible jump behind: 0.99 % median and 2.09 % maximum per frame with the main
+  thread deliberately busy.
+- The card is static apart from the progress line, the percentage and the gold
+  fill of the wordmark. The 700 ms entrance that slid the content up 14 px and
+  faded it in was removed: those first frames drew the text at a different
+  offset than its final position, which read as a double image (`重影`), and it
+  made two launches look different depending on how quickly the first paint
+  arrived. The ambient glow behind the wordmark stays.
+- The Win32 card can no longer fail to appear because of an untyped handle.
+  `GradientFill` and the other GDI/User32 calls that take handles now declare
+  their argument types: ctypes marshals an untagged `HDC` as a 32-bit int, so a
+  handle above 2G raised `OverflowError` inside the splash thread on some
+  launches, the card silently fell back to the Qt one, and two launches could
+  look different. Cost stays out of the way: the gradient/glow/border are
+  rendered once into a memory DC (1.8 ms) and every frame is a BitBlt plus a few
+  text runs (2.6 ms median), fonts are cached instead of recreated per line, and
+  the card stops repainting once progress settles.
 
 - The main window is no longer shown before it is ready. It used to appear the
   moment `MainWindow` was constructed, while the start-up stages were still

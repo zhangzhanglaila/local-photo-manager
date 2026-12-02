@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import threading
 import time
@@ -46,8 +47,10 @@ _SWP_NOSIZE = 0x0001
 _TRANSPARENT = 1
 _TIMER_ID = 1
 _TIMER_MS = 33
-#: Entrance animation length: content settles in this long.
-_ENTRANCE_SECONDS = 0.7
+#: Time constant of the progress easing: a bigger value glides longer per stage.
+_EASING_TAU = 0.55
+#: Upper bound on the visible speed (%/s), so a big milestone cannot sweep past.
+_MAX_RATE_PER_SECOND = 40.0
 _GRADIENT_FILL_RECT_V = 0
 
 WIDTH = 640
@@ -174,9 +177,42 @@ user32.DestroyWindow.argtypes = [wintypes.HWND]
 gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
 gdi32.CreatePen.restype = wintypes.HPEN
-gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi32.CreatePen.argtypes = [ctypes.c_int, ctypes.c_int, wintypes.COLORREF]
 gdi32.SelectObject.restype = wintypes.HGDIOBJ
-gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.CreateRectRgn.restype = wintypes.HRGN
+gdi32.CreateRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+gdi32.CreateRoundRectRgn.argtypes = [
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+]
+gdi32.CreateSolidBrush.argtypes = [wintypes.COLORREF]
+gdi32.Ellipse.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+gdi32.Ellipse.restype = wintypes.BOOL
+gdi32.GetClipRgn.argtypes = [wintypes.HDC, wintypes.HRGN]
+gdi32.GetStockObject.argtypes = [ctypes.c_int]
+gdi32.GetStockObject.restype = wintypes.HGDIOBJ
+gdi32.IntersectClipRect.argtypes = [
+    wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+]
+gdi32.RoundRect.restype = wintypes.BOOL
+gdi32.SelectClipRgn.argtypes = [wintypes.HDC, wintypes.HRGN]
+gdi32.SetBkMode.restype = ctypes.c_int
+gdi32.SetTextColor.restype = wintypes.COLORREF
+if msimg32 is not None:
+    # Every handle argument is declared. ctypes marshals an untagged HDC as a
+    # 32-bit int, so a handle above 2G - which depends on the process' handle
+    # table, i.e. it happens on some launches and not others - raised
+    # OverflowError inside the splash thread. The card then silently failed to
+    # appear and the Qt fallback was shown instead, so two launches could look
+    # different.
+    msimg32.GradientFill.argtypes = [
+        wintypes.HDC,
+        ctypes.POINTER(_TRIVERTEX),
+        wintypes.ULONG,
+        ctypes.POINTER(_GRADIENT_RECT),
+        wintypes.ULONG,
+        wintypes.ULONG,
+    ]
+    msimg32.GradientFill.restype = wintypes.BOOL
 gdi32.CreateFontW.argtypes = [
     ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
     wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
@@ -196,6 +232,32 @@ gdi32.SetBkMode.argtypes = [wintypes.HDC, ctypes.c_int]
 user32.DrawTextW.argtypes = [
     wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.RECT), wintypes.UINT,
 ]
+user32.DrawTextW.restype = ctypes.c_int
+user32.BeginPaint.argtypes = [wintypes.HWND, ctypes.POINTER(_PAINTSTRUCT)]
+user32.BeginPaint.restype = wintypes.HDC
+user32.EndPaint.argtypes = [wintypes.HWND, ctypes.POINTER(_PAINTSTRUCT)]
+user32.EndPaint.restype = wintypes.BOOL
+user32.CreateWindowExW.argtypes = [
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HWND, ctypes.c_void_p, wintypes.HINSTANCE, ctypes.c_void_p,
+]
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.GetDpiForSystem.restype = wintypes.UINT
+user32.GetMessageW.argtypes = [
+    ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT,
+]
+user32.GetMessageW.restype = ctypes.c_int
+user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+user32.DispatchMessageW.restype = ctypes.c_ssize_t
+user32.RegisterClassW.argtypes = [ctypes.POINTER(_WNDCLASS)]
+user32.SystemParametersInfoW.argtypes = [
+    wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT,
+]
+kernel32 = ctypes.windll.kernel32
+kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 _WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
 
@@ -257,8 +319,7 @@ class NativeSplash:
         self._memdc = None
         self._backbuffer = None
         self._font_cache = {}
-        self._born = time.perf_counter()
-        self._tick = 0
+        self._last_tick = time.perf_counter()
         #: Percent drawn by the card, and the value it eases towards. The
         #: easing keeps the number moving between coarse start-up milestones
         #: instead of jumping in visible steps.
@@ -546,18 +607,22 @@ class NativeSplash:
             return 0
         if msg == _WM_TIMER:
             # Ease towards the last milestone so the number and the hairline keep
-            # moving between the coarse start-up stages. The entrance animation
-            # needs every frame; afterwards 15 fps is plenty for a percentage and
-            # halves the paint cost while the main thread is still importing.
-            self._tick += 1
-            entering = (time.perf_counter() - self._born) < _ENTRANCE_SECONDS
-            should_paint = entering or (self._tick % 2 == 0)
-            if self._progress < self._target and should_paint:
-                self._progress = min(
-                    self._target,
-                    self._progress + max(0.4, (self._target - self._progress) * 0.24),
-                )
-            if should_paint:
+            # moving between the coarse start-up stages. The step comes from the
+            # elapsed time rather than a fixed share of what is left, so a frame
+            # the main thread delays (an import holds the GIL) catches up instead
+            # of leaving a visible jump, and the bar is redrawn on every tick
+            # while it moves so the motion stays continuous.
+            now = time.perf_counter()
+            elapsed = max(now - self._last_tick, 1e-4)
+            self._last_tick = now
+            moving = self._progress < self._target
+            if moving:
+                factor = 1.0 - math.exp(-elapsed / _EASING_TAU)
+                step = (self._target - self._progress) * factor
+                step = min(step, _MAX_RATE_PER_SECOND * elapsed)
+                self._progress = min(self._target, self._progress + step)
+                if self._target - self._progress < 0.15:
+                    self._progress = self._target
                 user32.InvalidateRect(hwnd, None, False)
             return 0
         if msg == _WM_CLOSE:
@@ -714,21 +779,11 @@ class NativeSplash:
                     hdc, colours["card_top"], colours["card_bottom"], (0, 0, self._w, self._h)
                 )
 
-            # Entrance: content slides up 14 px and fades in over the first
-            # 700 ms, like the reference card. The offset goes through the
-            # viewport so every element moves together.
-            elapsed = time.perf_counter() - self._born
-            raw = min(1.0, elapsed / _ENTRANCE_SECONDS)
-            ease = 1.0 - (1.0 - raw) ** 3
-            shift = int((1.0 - ease) * 14 * s)
-            if shift:
-                gdi32.SetViewportOrgEx(hdc, 0, shift, None)
-            if raw < 1.0:
-                colours = {
-                    key: self._blend(colours["card_top"], value, ease)
-                    for key, value in colours.items()
-                }
-
+            # No entrance animation: the card is static apart from the progress
+            # line and its number. Sliding/fading the content in meant the first
+            # frames drew the text somewhere else than the final position, which
+            # read as a double image ("重影"), and it made two launches look
+            # different depending on how quickly the first paint arrived.
             pad = int(40 * s)
 
             # --- header: product tag on the left, build channel on the right
@@ -851,7 +906,6 @@ class NativeSplash:
                 colours["desc"],
             )
         finally:
-            gdi32.SetViewportOrgEx(hdc, 0, 0, None)
             user32.EndPaint(hwnd, ctypes.byref(ps))
 
 
