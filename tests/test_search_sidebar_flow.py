@@ -8,7 +8,7 @@ the sidebar entry instead of yanking the view back.
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 from iPhoto.gui.coordinators.search_coordinator import SearchCoordinator
 from iPhoto.gui.services.search_thread import SearchProgress, SearchStage
@@ -286,4 +286,44 @@ def test_search_back_returns_to_all_photos_for_an_unscoped_search() -> None:
     SearchCoordinator.on_search_back(coordinator)
 
     assert coordinator._gallery_vm.opened == [("all", None)]
+
+
+def test_album_scope_options_walk_the_library_tree() -> None:
+    """The picker needs every album, not just the one currently open."""
+
+    library_root = Path("/library")
+    extra_root = Path("/extra")
+
+    def node(path: Path, title: str, level: int) -> SimpleNamespace:
+        return SimpleNamespace(path=path, title=title, level=level)
+
+    root = node(library_root, "Library", 1)
+    trip = node(library_root / "Trip", "Trip", 2)
+    sub = node(library_root / "Trip" / "Sub", "Sub", 3)
+    extra = node(extra_root, "Extra", 1)
+    children = {
+        library_root: [trip],
+        trip.path: [sub],
+        sub.path: [],
+        extra.path: [],
+    }
+    library = SimpleNamespace(
+        root=lambda: library_root,
+        list_albums=lambda: [root, extra],
+        list_children=lambda item: children.get(item.path, []),
+    )
+    coordinator = SimpleNamespace(
+        _context=SimpleNamespace(library=library)
+    )
+    coordinator._album_scope_path = MethodType(
+        SearchCoordinator._album_scope_path, coordinator
+    )
+
+    options = SearchCoordinator.album_scope_options(coordinator)
+
+    assert options == [
+        ("Trip", "Trip", 0),
+        ("Trip/Sub", "Sub", 1),
+        (extra_root.resolve().as_posix(), "Extra", 0),
+    ]
 

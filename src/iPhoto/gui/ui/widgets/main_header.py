@@ -144,8 +144,8 @@ class MainHeaderWidget(QWidget):
 
     # Signal for search queries
     search_requested = Signal(str)
-    # Same query plus the scope chosen in the dropdown ("all" or "album").
-    search_submitted_with_scope = Signal(str, str)
+    # Query, scope ("all" or "album") and the album path ("" for all photos).
+    search_submitted_with_scope = Signal(str, str, str)
     search_popup_opened = Signal()
     similar_search_requested = Signal(str)
     search_history_clear_requested = Signal()
@@ -469,20 +469,34 @@ class MainHeaderWidget(QWidget):
     def _on_search_submitted(self, text: str) -> None:
         popup = self._search_popup
         scope = popup.current_scope() if popup is not None else "all"
+        album_path = (
+            popup.current_scope_album_path() if popup is not None else None
+        )
         self._hide_search_popup()
         self.search_requested.emit(text)
-        self.search_submitted_with_scope.emit(text, scope)
+        self.search_submitted_with_scope.emit(text, scope, album_path or "")
 
     def _ensure_search_popup(self) -> SearchPopup:
         if self._search_popup is None:
             popup = SearchPopup(self._main_window)
             popup.query_selected.connect(self._on_history_query_selected)
             popup.similar_selected.connect(self._on_similar_selected)
+            popup.scope_changed.connect(self._on_scope_changed)
             popup.clear_history_requested.connect(
                 self.search_history_clear_requested.emit
             )
             self._search_popup = popup
         return self._search_popup
+
+    def _on_scope_changed(self, _scope: str) -> None:
+        # Select a scope, then keep typing: the combo popup owned the keyboard
+        # until the next event-loop turn, when it has fully closed.
+        QTimer.singleShot(
+            0,
+            lambda: self.search_input.setFocus(
+                Qt.FocusReason.OtherFocusReason
+            ),
+        )
 
     def _on_history_query_selected(self, query: str) -> None:
         self.search_input.setText(query)
@@ -535,9 +549,7 @@ class MainHeaderWidget(QWidget):
         ):
             widget = QApplication.widgetAt(event.globalPosition().toPoint())
             inside = widget is not None and (
-                widget is popup
-                or popup.isAncestorOf(widget)
-                or widget is self.search_input
+                popup.contains_widget(widget) or widget is self.search_input
             )
             if not inside:
                 self._hide_search_popup()
@@ -553,8 +565,15 @@ class MainHeaderWidget(QWidget):
     def set_search_history(self, queries) -> None:
         self._ensure_search_popup().set_history(queries)
 
-    def set_album_scope(self, label: str | None) -> None:
-        self._ensure_search_popup().set_album_scope(label)
+    def set_album_options(
+        self,
+        albums,
+        current_path: str | None = None,
+        current_label: str | None = None,
+    ) -> None:
+        self._ensure_search_popup().set_album_options(
+            albums, current_path, current_label
+        )
 
     def set_similar_photos(self, items) -> None:
         self._ensure_search_popup().set_similar_photos(items)

@@ -413,6 +413,22 @@ def test_album_scope_survives_a_missing_visual_index(monkeypatch) -> None:
     assert results[0]["source"] == "ocr"
 
 
+def test_explicit_album_path_is_used_without_an_open_album(monkeypatch) -> None:
+    """The picker can search an album while the user is browsing All Photos."""
+
+    _install_fakes(monkeypatch)
+    coordinator = _Coordinator()
+
+    SearchCoordinator.handle_search_requested(
+        coordinator, "dog", "album", "D:/library/Trip"
+    )
+
+    assert coordinator._search_state["scope"] == "album"
+    assert coordinator._search_state["scope_album_path"] == "D:/library/Trip"
+    assert coordinator._search_state["scope_album_label"] == "Trip"
+    assert coordinator._search_threads[-1]._scope_album_path == "D:/library/Trip"
+
+
 def test_same_query_in_another_scope_starts_a_new_search(monkeypatch) -> None:
     """Changing the scope must not be swallowed by the duplicate guard."""
 

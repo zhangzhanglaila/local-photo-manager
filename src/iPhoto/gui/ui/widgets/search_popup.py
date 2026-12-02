@@ -8,18 +8,21 @@ window (not a focus-grabbing popup) so typing continues uninterrupted.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Iterable, Sequence
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLayout,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -151,20 +154,28 @@ class SearchPopup(QFrame):
             f"  color: {colours['muted']};"
             "  font-size: 12px;"
             "}"
-            "QPushButton#scopeButton {"
+            "QComboBox#scopeCombo {"
             "  border: 1px solid transparent;"
-            "  background: transparent;"
+            f"  background: {colours['raised']};"
             "  border-radius: 8px;"
-            "  padding: 6px 12px;"
+            "  padding: 5px 10px;"
             f"  color: {colours['text']};"
             "  font-size: 13px;"
             "}"
-            "QPushButton#scopeButton:hover {"
+            "QComboBox#scopeCombo:hover {"
             f"  background: {colours['hover']};"
             "}"
-            "QPushButton#scopeButton:checked {"
-            f"  background: {colours['raised']};"
+            "QComboBox#scopeCombo::drop-down {"
+            "  border: none;"
+            "  width: 20px;"
+            "}"
+            "QComboBox#scopeCombo QAbstractItemView {"
+            f"  background: {colours['base']};"
+            f"  color: {colours['text']};"
             f"  border: 1px solid {colours['mid']};"
+            f"  selection-background-color: {colours['raised']};"
+            f"  selection-color: {colours['text']};"
+            "  outline: none;"
             "}"
             "QPushButton#historyChip {"
             f"  background: {colours['midlight']};"
@@ -201,7 +212,9 @@ class SearchPopup(QFrame):
         self.setGraphicsEffect(shadow)
 
         self._scope = "all"
-        self._album_label: str | None = None
+        self._album_options: list[tuple[str, str, int]] = []
+        self._current_album_path: str | None = None
+        self._current_album_label: str | None = None
         self._similar: dict[str, QPixmap] = {}
 
         outer = QVBoxLayout(self)
@@ -215,28 +228,24 @@ class SearchPopup(QFrame):
         self._scope_label.setObjectName("popupSection")
         scope_row.addWidget(self._scope_label)
 
-        self._scope_all = QPushButton(tr("search.popup.scope_all"))
-        self._scope_all.setObjectName("scopeButton")
-        self._scope_all.setCheckable(True)
-        self._scope_all.setChecked(True)
-        self._scope_all.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._scope_all.setIcon(load_icon("photo.on.rectangle.svg", size=(16, 16)))
-        self._scope_all.setIconSize(QSize(16, 16))
-        self._scope_all.clicked.connect(lambda: self._set_scope("all"))
-        scope_row.addWidget(self._scope_all)
-
-        self._scope_album = QPushButton(tr("search.popup.scope_album"))
-        self._scope_album.setObjectName("scopeButton")
-        self._scope_album.setCheckable(True)
-        self._scope_album.setEnabled(False)
-        self._scope_album.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._scope_album.setIcon(load_icon("folder.svg", size=(16, 16)))
-        self._scope_album.setIconSize(QSize(16, 16))
-        self._scope_album.clicked.connect(lambda: self._set_scope("album"))
-        scope_row.addWidget(self._scope_album)
+        # A single album picker instead of an "all / current" toggle: the user
+        # must be able to search a particular album while browsing All Photos.
+        self._scope_combo = QComboBox()
+        self._scope_combo.setObjectName("scopeCombo")
+        self._scope_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._scope_combo.setMinimumWidth(180)
+        self._scope_combo.setMinimumContentsLength(14)
+        self._scope_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._scope_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self._scope_combo.currentIndexChanged.connect(self._on_scope_index_changed)
+        scope_row.addWidget(self._scope_combo, 1)
         self._scope_row = scope_row
-        scope_row.addStretch(1)
         outer.addLayout(scope_row)
+        self._populate_scope_combo()
 
         # --- History ---------------------------------------------------
         history_row = QHBoxLayout()
@@ -289,6 +298,28 @@ class SearchPopup(QFrame):
     def current_scope(self) -> str:
         return self._scope
 
+    def current_scope_album_path(self) -> str | None:
+        """Path of the album selected in the picker, or ``None`` for all photos."""
+
+        data = self._scope_combo.currentData()
+        return str(data) if data else None
+
+    def contains_widget(self, widget: QWidget | None) -> bool:
+        """True for the card, its children and the scope picker's popup list.
+
+        The album list is a top-level popup owned by the combo, so
+        ``isAncestorOf`` does not cover it; the header's outside-click filter
+        would otherwise hide the search card before the selection was applied.
+        """
+
+        if widget is None:
+            return False
+        if widget is self or self.isAncestorOf(widget):
+            return True
+        view = self._scope_combo.view()
+        combo_popup = view.window() if view is not None else None
+        return combo_popup is not None and widget.window() is combo_popup
+
     def refresh_size(self) -> None:
         """Set the card height from the content, independent of widget geometry.
 
@@ -336,8 +367,7 @@ class SearchPopup(QFrame):
         """Refresh labels after a language switch."""
 
         self._scope_label.setText(tr("search.popup.scope"))
-        self._scope_all.setText(tr("search.popup.scope_all"))
-        self._scope_album.setText(tr("search.popup.scope_album"))
+        self._populate_scope_combo(self.current_scope_album_path())
         self._history_label.setText(tr("search.popup.history"))
         self._clear_history.setText(tr("search.popup.clear"))
         self._similar_header.setText(tr("search.popup.similar"))
@@ -368,15 +398,29 @@ class SearchPopup(QFrame):
             self._history_layout.addWidget(chip)
         self.refresh_size()
 
-    def set_album_scope(self, label: str | None) -> None:
-        self._album_label = label
-        self._scope_album.setEnabled(bool(label))
-        # Name the album so "当前相册" is unambiguous after a scope is reused.
-        self._scope_album.setToolTip(
-            tr("search.popup.scope_album_tooltip", album=label) if label else ""
-        )
-        if not label and self._scope == "album":
-            self._set_scope("all")
+    def set_album_options(
+        self,
+        albums: Sequence[tuple[str, str, int]],
+        current_path: str | None = None,
+        current_label: str | None = None,
+    ) -> None:
+        """Fill the scope picker with every album the library exposes.
+
+        *albums* holds ``(path, title, depth)`` tuples. The current album gets a
+        shortcut entry at the top; the selected scope survives a rebuild so
+        opening the popup again does not silently reset an album search.
+        """
+
+        selected = self.current_scope_album_path()
+        self._album_options = list(albums)
+        self._current_album_path = str(current_path) if current_path else None
+        if current_label:
+            self._current_album_label = str(current_label)
+        elif self._current_album_path:
+            self._current_album_label = Path(self._current_album_path).name or None
+        else:
+            self._current_album_label = None
+        self._populate_scope_combo(selected)
 
     def set_similar_photos(self, items: Iterable[tuple[str, QPixmap]]) -> None:
         self._similar.clear()
@@ -393,17 +437,52 @@ class SearchPopup(QFrame):
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
-    def _set_scope(self, scope: str) -> None:
-        if scope == "album" and not self._album_label:
-            scope = "all"
-        changed = scope != self._scope
-        self._scope = scope
-        # A checkable button toggles itself off when clicked while active; keep the
-        # active scope checked regardless.
-        self._scope_all.setChecked(scope == "all")
-        self._scope_album.setChecked(scope == "album")
-        if changed:
-            self.scope_changed.emit(scope)
+    def _populate_scope_combo(self, selected: str | None = None) -> None:
+        """Rebuild the picker without firing a scope change for a data refresh."""
+
+        combo = self._scope_combo
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            all_icon = load_icon("photo.on.rectangle.svg", size=(16, 16))
+            combo.addItem(all_icon, tr("search.popup.scope_all"), None)
+
+            folder_icon = load_icon("folder.svg", size=(16, 16))
+            if self._current_album_path:
+                name = self._current_album_label or Path(
+                    self._current_album_path
+                ).name
+                combo.addItem(
+                    folder_icon,
+                    tr("search.popup.scope_album_named", album=name),
+                    self._current_album_path,
+                )
+                combo.setItemData(
+                    combo.count() - 1,
+                    self._current_album_path,
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+
+            for path, title, depth in self._album_options:
+                if self._current_album_path and path == self._current_album_path:
+                    continue
+                label = "   " * max(0, int(depth)) + str(title)
+                combo.addItem(folder_icon, label, path)
+                combo.setItemData(
+                    combo.count() - 1, path, Qt.ItemDataRole.ToolTipRole
+                )
+
+            index = combo.findData(selected) if selected else 0
+            combo.setCurrentIndex(index if index >= 0 else 0)
+        finally:
+            combo.blockSignals(False)
+        self._scope = "album" if combo.currentData() else "all"
+
+    def _on_scope_index_changed(self, _index: int) -> None:
+        self._scope = "album" if self._scope_combo.currentData() else "all"
+        # Also fires for album-to-album picks: the header uses it to take focus
+        # back from the combo's popup so typing continues in the search field.
+        self.scope_changed.emit(self._scope)
 
     def _refresh_similar(self) -> None:
         while self._similar_row.count():

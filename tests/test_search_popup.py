@@ -64,27 +64,80 @@ def test_clear_button_requests_history_clear(qapp: QApplication) -> None:
     assert cleared == [True]
 
 
-def test_scope_switches_to_album_and_back(qapp: QApplication) -> None:
+def test_scope_picker_lists_every_album(qapp: QApplication) -> None:
+    """The picker must offer albums, not only "all photos"."""
+
     parent = QWidget()
     popup = SearchPopup(parent)
     assert popup.current_scope() == "all"
-    assert popup._scope_album.isEnabled() is False
+    assert popup.current_scope_album_path() is None
 
-    popup.set_album_scope("202406_a")
-    assert popup._scope_album.isEnabled() is True
+    popup.set_album_options(
+        [
+            ("202406_a", "202406_a", 0),
+            ("202406_a/iphone", "iphone", 1),
+        ],
+        current_path="202406_a",
+        current_label="202406_a",
+    )
 
-    popup._scope_album.click()
+    combo = popup._scope_combo
+    labels = [combo.itemText(index) for index in range(combo.count())]
+    assert any("全部照片" in text for text in labels)
+    assert any("当前相册" in text for text in labels)
+    assert any("iphone" in text for text in labels)
+
+    album_index = combo.findData("202406_a/iphone")
+    assert album_index >= 0
+    combo.setCurrentIndex(album_index)
+
     assert popup.current_scope() == "album"
+    assert popup.current_scope_album_path() == "202406_a/iphone"
 
-    popup.set_album_scope(None)
-    assert popup.current_scope() == "all"
-    assert popup._scope_album.isEnabled() is False
 
-    # A checkable button toggles itself off when clicked while active; the
-    # popup must keep the active scope checked.
-    popup._scope_all.click()
+def test_scope_picker_preserves_the_selected_album(qapp: QApplication) -> None:
+    parent = QWidget()
+    popup = SearchPopup(parent)
+    popup.set_album_options([("Trip", "Trip", 0)], current_path=None)
+    combo = popup._scope_combo
+    combo.setCurrentIndex(combo.findData("Trip"))
+    assert popup.current_scope_album_path() == "Trip"
+
+    # Opening the popup again rebuilds the list; the choice must survive.
+    popup.set_album_options(
+        [("Trip", "Trip", 0), ("Work", "Work", 0)],
+        current_path="Work",
+        current_label="Work",
+    )
+
+    assert popup.current_scope() == "album"
+    assert popup.current_scope_album_path() == "Trip"
+
+    combo.setCurrentIndex(0)
     assert popup.current_scope() == "all"
-    assert popup._scope_all.isChecked() is True
+    assert popup.current_scope_album_path() is None
+
+
+def test_scope_picker_popup_is_part_of_the_card(qapp: QApplication) -> None:
+    """The header must not treat the combo's popup as an outside click.
+
+    The album list is a separate top-level window; without this the search card
+    was hidden on mouse-down and the album selection never applied.
+    """
+
+    parent = QWidget()
+    popup = SearchPopup(parent)
+    popup.set_album_options([("Trip", "Trip", 0)], current_path=None)
+    popup.show()
+    popup._scope_combo.showPopup()
+    qapp.processEvents()
+
+    view = popup._scope_combo.view()
+    assert popup.contains_widget(view.viewport()) is True
+    assert popup.contains_widget(view.window()) is True
+
+    popup._scope_combo.hidePopup()
+    popup.hide()
 
 
 def test_similar_thumbnail_emits_asset_id(qapp: QApplication) -> None:

@@ -14,8 +14,12 @@ import pytest
 
 pytest.importorskip("PySide6.QtWidgets", reason="Qt widgets are required")
 
+from pathlib import Path
+from types import MethodType, SimpleNamespace
+
 from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton
 
+from iPhoto.gui.coordinators.search_coordinator import SearchCoordinator
 from iPhoto.gui.ui.widgets.main_header import MainHeaderWidget
 
 
@@ -102,24 +106,28 @@ def test_search_enter_emits_query_with_scope(
     chrome: tuple[QMainWindow, MainHeaderWidget],
 ) -> None:
     _window, header = chrome
-    submitted: list[tuple[str, str]] = []
+    submitted: list[tuple[str, str, str]] = []
     header.search_submitted_with_scope.connect(
-        lambda query, scope: submitted.append((query, scope))
+        lambda query, scope, album_path: submitted.append(
+            (query, scope, album_path)
+        )
     )
 
     header.search_input.setText("dog")
     header.search_input._on_return_pressed()
 
-    assert submitted == [("dog", "all")]
+    assert submitted == [("dog", "all", "")]
 
 
 def test_history_chip_starts_a_search(
     chrome: tuple[QMainWindow, MainHeaderWidget], qapp: QApplication
 ) -> None:
     _window, header = chrome
-    submitted: list[tuple[str, str]] = []
+    submitted: list[tuple[str, str, str]] = []
     header.search_submitted_with_scope.connect(
-        lambda query, scope: submitted.append((query, scope))
+        lambda query, scope, album_path: submitted.append(
+            (query, scope, album_path)
+        )
     )
     header.set_search_history(["cat"])
     header.focus_search()
@@ -127,7 +135,7 @@ def test_history_chip_starts_a_search(
 
     _history_chip(header, "cat").click()
 
-    assert submitted == [("cat", "all")]
+    assert submitted == [("cat", "all", "")]
     assert header.search_input.text() == "cat"
 
 
@@ -135,18 +143,72 @@ def test_album_scope_is_used_when_selected(
     chrome: tuple[QMainWindow, MainHeaderWidget], qapp: QApplication
 ) -> None:
     _window, header = chrome
-    submitted: list[tuple[str, str]] = []
+    submitted: list[tuple[str, str, str]] = []
     header.search_submitted_with_scope.connect(
-        lambda query, scope: submitted.append((query, scope))
+        lambda query, scope, album_path: submitted.append(
+            (query, scope, album_path)
+        )
     )
-    header.set_album_scope("202406_a")
+    header.set_album_options(
+        [("202406_a", "202406_a", 0)], current_path=None
+    )
     header.focus_search()
     qapp.processEvents()
 
     popup = header._search_popup
     assert popup is not None
-    popup._scope_album.click()
+    combo = popup._scope_combo
+    combo.setCurrentIndex(combo.findData("202406_a"))
     header.search_input.setText("dog")
     header.search_input._on_return_pressed()
 
-    assert submitted == [("dog", "album")]
+    assert submitted == [("dog", "album", "202406_a")]
+
+    # Choosing "all photos" again must clear the album path, not leave it set.
+    header.focus_search()
+    qapp.processEvents()
+    popup._scope_combo.setCurrentIndex(0)
+    header.search_input.setText("cat")
+    header.search_input._on_return_pressed()
+
+    assert submitted[-1] == ("cat", "all", "")
+
+
+def test_prepare_search_popup_lists_library_albums(
+    chrome: tuple[QMainWindow, MainHeaderWidget],
+) -> None:
+    """Opening search on All Photos must still offer every album."""
+
+    _window, header = chrome
+    library_root = Path("/library")
+    root = SimpleNamespace(path=library_root, title="Library", level=1)
+    trip = SimpleNamespace(path=library_root / "Trip", title="Trip", level=2)
+    library = SimpleNamespace(
+        root=lambda: library_root,
+        list_albums=lambda: [root],
+        list_children=lambda node: [trip] if node.path == library_root else [],
+    )
+    coordinator = SimpleNamespace(
+        _window=SimpleNamespace(ui=SimpleNamespace(main_header=header)),
+        _context=SimpleNamespace(
+            settings=SimpleNamespace(get=lambda key, default=None: default),
+            library=library,
+        ),
+    )
+    for name in (
+        "_album_scope_path",
+        "album_scope_options",
+        "current_album_rel_path",
+        "current_album_label",
+    ):
+        setattr(
+            coordinator, name, MethodType(getattr(SearchCoordinator, name), coordinator)
+        )
+    coordinator._populate_popup_similar = lambda: None
+
+    SearchCoordinator.prepare_search_popup(coordinator)
+
+    popup = header._search_popup
+    assert popup is not None
+    combo = popup._scope_combo
+    assert combo.findData("Trip") >= 0

@@ -136,12 +136,91 @@ class SearchCoordinator(QObject):
         if root is None or active_path is None:
             return None
         try:
-            relative = (
-                Path(active_path).resolve().relative_to(Path(root).resolve()).as_posix()
-            )
-        except (OSError, ValueError):
+            resolved = Path(active_path).resolve()
+            root_resolved = Path(root).resolve()
+        except OSError:
             return None
+        try:
+            relative = resolved.relative_to(root_resolved).as_posix()
+        except ValueError:
+            # A second library root keeps absolute paths in the index.
+            return self._registered_album_path(resolved)
         return None if relative in ("", ".") else relative
+
+    def _registered_album_path(self, resolved: Path) -> str | None:
+        """Return the absolute album path when *resolved* is a registered root.
+
+        Trash and workspace directories sit outside the library root too, but
+        they are not albums and must not appear as a search scope.
+        """
+
+        roots = getattr(self._context.library, "roots", None)
+        if not callable(roots):
+            return None
+        try:
+            candidates = list(roots())
+        except (OSError, RuntimeError, TypeError):
+            return None
+        for candidate in candidates:
+            try:
+                candidate_root = Path(candidate).resolve()
+            except OSError:
+                continue
+            if resolved == candidate_root or candidate_root in resolved.parents:
+                return resolved.as_posix()
+        return None
+
+    def _album_scope_path(self, path: object) -> str | None:
+        """Return the index path for a sidebar album node."""
+
+        if path is None:
+            return None
+        root = self._context.library.root()
+        if root is None:
+            return None
+        try:
+            resolved = Path(path).resolve()
+            root_resolved = Path(root).resolve()
+        except OSError:
+            return None
+        if resolved == root_resolved:
+            # The main library root is "all photos", not a scope entry.
+            return None
+        try:
+            return resolved.relative_to(root_resolved).as_posix()
+        except ValueError:
+            return resolved.as_posix()
+
+    def album_scope_options(self) -> list[tuple[str, str, int]]:
+        """Return ``(path, title, depth)`` for every album in the library tree."""
+
+        library = self._context.library
+        list_albums = getattr(library, "list_albums", None)
+        list_children = getattr(library, "list_children", None)
+        if not callable(list_albums) or not callable(list_children):
+            return []
+
+        options: list[tuple[str, str, int]] = []
+        seen: set[str] = set()
+
+        def walk(node, depth: int) -> None:
+            path = self._album_scope_path(getattr(node, "path", None))
+            if path is None:
+                # The main root itself: show its albums at this depth.
+                for child in list_children(node):
+                    walk(child, depth)
+                return
+            if path in seen:
+                return
+            seen.add(path)
+            title = str(getattr(node, "title", "") or Path(path).name)
+            options.append((path, title, depth))
+            for child in list_children(node):
+                walk(child, depth + 1)
+
+        for node in list_albums():
+            walk(node, 0)
+        return options
 
     def current_album_label(self) -> str | None:
         relative = self.current_album_rel_path()
@@ -164,7 +243,11 @@ class SearchCoordinator(QObject):
         except Exception:
             history = []
         header.set_search_history(history[:10])
-        header.set_album_scope(self.current_album_label())
+        header.set_album_options(
+            self.album_scope_options(),
+            self.current_album_rel_path(),
+            self.current_album_label(),
+        )
         self._populate_popup_similar()
 
     def _populate_popup_similar(self) -> None:
@@ -244,14 +327,26 @@ class SearchCoordinator(QObject):
 
     # -- search request ------------------------------------------------------
     def handle_search_requested(
-        self, query: str, scope: str = "all", *, similar_to: str | None = None
+        self,
+        query: str,
+        scope: str = "all",
+        album_path: str | None = None,
+        *,
+        similar_to: str | None = None,
     ) -> None:
-        """Handle semantic search request from the search input."""
+        """Handle semantic search request from the search input.
+
+        *album_path* is the picker's explicit album choice. When it is empty the
+        old "current album" behaviour resolves the album from the open view.
+        """
+
         # Resolve the album once, before the duplicate check and before the
         # worker starts: the current view can change while the search runs.
-        scope_album_path = (
-            self.current_album_rel_path() if scope == "album" else None
-        )
+        requested = Path(str(album_path)).as_posix() if album_path else None
+        if scope == "album":
+            scope_album_path = requested or self.current_album_rel_path()
+        else:
+            scope_album_path = None
         if scope == "album" and not scope_album_path:
             scope = "all"
         scope_album_label = (
