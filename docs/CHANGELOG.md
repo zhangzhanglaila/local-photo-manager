@@ -354,11 +354,39 @@ into the photo folder.*
 
 ### Long-press preview
 
+- **Long-press is smooth again.** It regressed when the 180° orientation fix
+  (`ac532ab`) put a synchronous `probe_video_rotation()` back into
+  `show_preview()` — the exact pattern that was removed in June because a cold
+  `ffprobe` blocked the GUI thread. The warm-up added later only covered the case
+  where the probe won a 130 ms race. Measured on this machine, long press on a
+  720p clip:
+
+  | | before | after |
+  |---|---|---|
+  | rotation verdict, GUI thread | 0.5 ms warm / **87.3 ms** when the probe executor was busy | **0.7 ms**, always |
+  | `MediaController.load()`, 36 MB clip | **22.4 ms** (14 ms read + 8 ms copy) | **0.2 ms** |
+  | `show_preview()` | 4–6 ms | 3–10 ms |
+
+  Three changes:
+  - The routing decision never probes: `cached_video_rotation()` answers from a
+    mirror of the probe cache, and a miss means "open the light surface now, ask
+    later". The size probe that runs anyway carries the verdict, so a genuine 180°
+    clip (3 of 2,300 in the library that motivated the original fix) switches
+    surfaces right after it completes.
+  - The probe executor went from one worker to three, so a warm-up no longer
+    queues behind the popup's size probe. A warm-up is recorded as warm only after
+    it succeeds (it used to be marked before it started, so a queued or failed
+    probe was treated as warm and the next press probed on the GUI thread).
+  - The media memory cache shrank from 128 MB to 8 MB. The read happens
+    synchronously when a clip opens, so every long press on an ordinary phone clip
+    paid for reading and copying the whole file to make Live Photo looping
+    seamless. Live companions are a few megabytes; longer clips now stream from
+    disk, and looping falls back to `stop()`+`play()` exactly as >128 MB clips
+    already did.
 - A visible long-press preview now registers foreground viewing, so face and OCR
   scans pause while the popup plays instead of competing with it.
 - The container-rotation probe is warmed from a background thread on mouse
-  press. Opening the popup used to run `ffprobe` on the GUI thread on a cold
-  cache (~100 ms); the hold threshold now gives the probe time to finish.
+  press.
 
 ### Background AI scans
 

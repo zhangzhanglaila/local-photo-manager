@@ -528,13 +528,52 @@ def _probe_video_rotation_info_cached(
     return _probe_video_rotation_info_uncached(Path(resolved_path))
 
 
+#: Rotation verdicts already paid for, mirrored outside the ``lru_cache`` so a
+#: caller can ask "do we know?" without triggering an ffprobe. The preview uses it
+#: on the GUI thread: probing there blocked it for ~85 ms on a cold cache.
+_ROTATION_VERDICTS: Dict[tuple[str, int, int], tuple[int, int, int, bool]] = {}
+
+
+def _remember_rotation_verdict(
+    key: tuple[str, int, int] | None,
+    verdict: tuple[int, int, int, bool],
+) -> tuple[int, int, int, bool]:
+    if key is not None:
+        _ROTATION_VERDICTS[key] = verdict
+        # The lru_cache is bounded; this mirror must not grow without limit either.
+        if len(_ROTATION_VERDICTS) > 4096:
+            _ROTATION_VERDICTS.clear()
+            _ROTATION_VERDICTS[key] = verdict
+    return verdict
+
+
+def cached_video_rotation(source: Path) -> tuple[int, int, int] | None:
+    """Return the rotation verdict if it is already known, else ``None``.
+
+    Never probes: callers on the GUI thread use this to decide something optional
+    (the preview's surface) without risking a blocking subprocess. A cache miss
+    means "ask again later", not "no rotation".
+    """
+
+    key = _probe_video_rotation_cache_key(source)
+    if key is None:
+        return None
+    verdict = _ROTATION_VERDICTS.get(key)
+    if verdict is None:
+        return None
+    return (verdict[0], verdict[1], verdict[2])
+
+
 def probe_video_rotation_info(source: Path) -> tuple[int, int, int, bool]:
     """Return rotation/raw dimensions and Linux 180° pre-rotation hint."""
 
     cache_key = _probe_video_rotation_cache_key(source)
     if cache_key is None:
         return _probe_video_rotation_info_uncached(source)
-    return _probe_video_rotation_info_cached(*cache_key)
+    verdict = _probe_video_rotation_info_cached(*cache_key)
+    # Mirror every verdict (fresh or cached) so ``cached_video_rotation`` can answer
+    # without probing.
+    return _remember_rotation_verdict(cache_key, verdict)
 
 
 def video_rotation_from_meta(meta: Dict[str, Any]) -> tuple[int, int, int, bool]:

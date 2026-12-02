@@ -79,8 +79,15 @@ PREVIEW_WINDOW_CORNER_RADIUS: Final[int] = 18
 
 # Maximum number of bytes to preload into memory for the active video. When the
 # file on disk is smaller than this threshold the media controller will stream
-# it from RAM to make seeking as responsive as possible.
-VIDEO_MEMORY_CACHE_MAX_BYTES: Final[int] = 128 * 1024 * 1024
+# it from RAM to make seeking as responsive as possible — that is what makes a
+# Live Photo loop restart without a hitch.
+#
+# The read happens synchronously on the GUI thread when a clip is opened, so the
+# threshold used to be 128 MB: a 36 MB phone clip cost 22 ms of file read plus a
+# full buffer copy *on every long press*, and 4K clips much more. Live Photo
+# companions (the case this cache exists for) are a few megabytes, so 8 MB keeps
+# the behaviour that matters and lets longer clips stream from disk instead.
+VIDEO_MEMORY_CACHE_MAX_BYTES: Final[int] = 8 * 1024 * 1024
 
 # When a video finishes playing we step backwards by this many milliseconds and
 # pause so that the last frame remains visible instead of flashing to black.

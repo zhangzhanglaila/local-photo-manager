@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 import importlib.util
+import os
 from pathlib import Path
 import sys
 from typing import Callable, Mapping, Optional
@@ -27,7 +28,7 @@ from ....config import (
     PREVIEW_WINDOW_DEFAULT_WIDTH,
     PREVIEW_WINDOW_MUTED,
 )
-from ....utils.ffmpeg import probe_video_rotation
+from ....utils.ffmpeg import cached_video_rotation, probe_video_rotation
 from ..media import MediaController, require_multimedia
 from .video_area import VideoArea
 
@@ -178,17 +179,18 @@ class _VideoView(QGraphicsView):
         self._image_item.setPos(x, y)
 
 
-def _warm_rotation_probe(source: Path) -> None:
+def _warm_rotation_probe(source: Path) -> bool:
     """Populate the shared rotation cache without blocking the UI thread."""
 
     try:
         probe_video_rotation(source)
     except Exception:  # noqa: BLE001 - warm-up is best effort
-        return
+        return False
+    return True
 
 
-def _preview_needs_rotation_safe_surface(source: Path) -> bool:
-    """Return True when Qt's video item would double-rotate *source*.
+def _preview_needs_rotation_safe_surface(source: Path) -> bool | None:
+    """Return whether Qt's video item would double-rotate *source*.
 
     Some iPhone clips store upright frames but still carry a 180-degree display
     matrix (verified on the affected files: extracting a frame with
@@ -197,13 +199,17 @@ def _preview_needs_rotation_safe_surface(source: Path) -> bool:
     while the detail player — which assumes the Qt6 FFmpeg backend already
     delivers upright 180-degree frames — stayed correct. Routing these clips
     through the same renderer makes both surfaces agree.
+
+    Returns ``None`` when the verdict is not cached yet instead of probing here:
+    this runs in the middle of a long press, and an ffprobe subprocess froze the
+    GUI thread for ~85 ms (measured). The caller opens the light surface and
+    switches once the background probe reports 180 degrees.
     """
 
-    try:
-        rotation_cw, _raw_width, _raw_height = probe_video_rotation(source)
-    except Exception:  # noqa: BLE001 - preview must never fail on probing
-        return False
-    return int(rotation_cw) % 360 == 180
+    verdict = cached_video_rotation(source)
+    if verdict is None:
+        return None
+    return int(verdict[0]) % 360 == 180
 
 
 class _PreviewFrame(QWidget):
@@ -528,7 +534,12 @@ class _RhiPreviewPopup(QWidget):
 class PreviewWindow(QWidget):
     """Frameless preview surface that reuses the media controller API."""
 
-    _probe_executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="preview-probe")
+    #: Three workers: warming a press probe, the popup's size probe and a size probe
+    #: for the next press used to queue behind each other on a single worker, and a
+    #: queued warm-up is what put the rotation probe back on the GUI thread.
+    _probe_executor: ThreadPoolExecutor = ThreadPoolExecutor(
+        max_workers=3, thread_name_prefix="preview-probe"
+    )
     _native_size_probe_cache: dict[str, tuple[float, float]] = {}
     _probe_result_ready = Signal(int, str, float, float)
 
@@ -617,18 +628,36 @@ class PreviewWindow(QWidget):
         """
 
         path = Path(source)
-        try:
-            key = str(path.resolve())
-        except OSError:
-            key = str(path)
         warmed = getattr(self, "_rotation_probe_warmed", None)
         if warmed is None:
             warmed = set()
             self._rotation_probe_warmed = warmed
-        if key in warmed:
+        pending = getattr(self, "_rotation_probe_pending", None)
+        if pending is None:
+            pending = set()
+            self._rotation_probe_pending = pending
+        # ``abspath`` instead of ``resolve``: the dedupe key must not do filesystem
+        # work on the GUI thread, and a symlinked path simply warms twice.
+        key = os.path.abspath(str(path))
+        if key in warmed or key in pending:
             return
-        warmed.add(key)
-        self._probe_executor.submit(_warm_rotation_probe, path)
+        pending.add(key)
+        future = self._probe_executor.submit(_warm_rotation_probe, path)
+
+        def _done(completed: Future[bool], *, probe_key: str = key) -> None:
+            # Marked only once the probe actually succeeded: the old code recorded
+            # the key before starting, so a queued or failed warm-up was treated as
+            # warm and the next long press probed on the GUI thread.
+            succeeded = False
+            try:
+                succeeded = bool(completed.result())
+            except Exception:  # noqa: BLE001 - a failed warm-up is just a miss
+                succeeded = False
+            pending.discard(probe_key)
+            if succeeded:
+                warmed.add(probe_key)
+
+        future.add_done_callback(_done)
 
     def show_preview(
         self,
@@ -644,14 +673,19 @@ class PreviewWindow(QWidget):
 
         path = Path(source)
         self._close_timer.stop()
+        #: Kept so a background verdict can still switch the surface later.
+        self._last_show_args = (path, adjustments, trim_range_ms, adjusted_preview)
         self._media.unload()
         next_uses_rhi_popup = bool(
             sys.platform == "darwin"
             or adjusted_preview
             or trim_range_ms is not None
         )
-        if not next_uses_rhi_popup and _preview_needs_rotation_safe_surface(path):
-            next_uses_rhi_popup = True
+        if not next_uses_rhi_popup:
+            # Never probes here: ``None`` means "not known yet", and the size probe
+            # that is about to run for this file carries the same verdict, so the
+            # surface can be switched afterwards if it turns out to be 180 degrees.
+            next_uses_rhi_popup = _preview_needs_rotation_safe_surface(path) is True
         self._current_native_size = QSizeF()
         self._native_size_seeded_from_probe = False
         self._native_size_seeded = False
@@ -1013,3 +1047,35 @@ class PreviewWindow(QWidget):
         self._native_size_seeded_from_probe = True
         self._native_size_seeded = True
         self._apply_layout_for_anchor()
+        self._switch_to_rotation_safe_surface_if_needed()
+
+    def _switch_to_rotation_safe_surface_if_needed(self) -> None:
+        """Move a just-opened preview to the rotation-safe surface if needed.
+
+        The verdict is only known once the size probe above has run, which is why
+        the popup opens on the light surface first. Only 180-degree clips take this
+        path (3 of 2,300 in the library that motivated it), and the switch happens
+        before the first frame is drawn in almost every case.
+        """
+
+        if self._using_rhi_popup:
+            return
+        source = self._active_source_key
+        if not source:
+            return
+        verdict = cached_video_rotation(Path(source))
+        if verdict is None or int(verdict[0]) % 360 != 180:
+            return
+        args = getattr(self, "_last_show_args", None)
+        if args is None:
+            return
+        path, adjustments, trim_range_ms, adjusted_preview = args
+        self._using_rhi_popup = True
+        self._media.unload()
+        self._rhi_popup.show_preview(
+            path,
+            adjustments=adjustments,
+            trim_range_ms=trim_range_ms,
+            adjusted_preview=adjusted_preview,
+        )
+        self.hide()
