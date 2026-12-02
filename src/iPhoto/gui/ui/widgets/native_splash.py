@@ -35,11 +35,16 @@ _DT_VCENTER = 0x0004
 _DT_NOPREFIX = 0x0800
 _WM_PAINT = 0x000F
 _WM_ERASEBKGND = 0x0014
+_WM_SETCURSOR = 0x0020
 _WM_DESTROY = 0x0002
 _WM_CLOSE = 0x0010
 _WM_TIMER = 0x0113
 #: Posted by :meth:`NativeSplash.set_progress` from the main thread.
 _WM_STATE = 0x0400 + 1
+#: MAKEINTRESOURCE ids; the arrow and the hourglass are used to prove which one
+#: Windows would show over the card.
+_IDC_ARROW = 32512
+_IDC_WAIT = 32514
 _SW_SHOW = 5
 _HWND_TOPMOST = -1
 _SWP_NOMOVE = 0x0002
@@ -193,6 +198,10 @@ gdi32.SetViewportOrgEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, cty
 user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
 user32.GetDC.argtypes = [wintypes.HWND]
 user32.GetDC.restype = wintypes.HDC
+user32.LoadCursorW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+user32.LoadCursorW.restype = wintypes.HANDLE
+user32.SetCursor.argtypes = [wintypes.HANDLE]
+user32.SetCursor.restype = wintypes.HANDLE
 user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 user32.InvalidateRect.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.BOOL]
 user32.SetTimer.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
@@ -367,6 +376,7 @@ class NativeSplash:
         self._framedc = None
         self._framebuffer = None
         self._class_brush = None
+        self._cursor = None
         self._font_cache = {}
         self._tick = 0
         #: Wordmark box of the last painted frame (x, y, width, size) and the
@@ -519,6 +529,13 @@ class NativeSplash:
         # time the progress bar moved.
         self._class_brush = gdi32.CreateSolidBrush(self._rgb(self._colors["card_top"]))
         wc.hbrBackground = self._class_brush
+        # A window without a cursor of its own keeps whatever the process' last
+        # cursor was, which while the application is still starting up is the
+        # hourglass the shell set - that is the busy cursor the user saw when the
+        # mouse crossed the card. Owning an arrow cursor, and re-asserting it in
+        # WM_SETCURSOR, keeps the card looking idle while it loads.
+        self._cursor = user32.LoadCursorW(None, ctypes.c_void_p(_IDC_ARROW))
+        wc.hCursor = self._cursor
         wc.lpszClassName = self._class_name
         user32.RegisterClassW(ctypes.byref(wc))
 
@@ -559,6 +576,9 @@ class NativeSplash:
 
         user32.ShowWindow(self._hwnd, _SW_SHOW)
         user32.SetWindowPos(self._hwnd, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE)
+        # Replace whatever cursor the process inherited from the shell (the
+        # hourglass while the application starts) the moment the card is up.
+        user32.SetCursor(self._cursor)
         self._build_background()
         user32.SetTimer(self._hwnd, _TIMER_ID, _TIMER_MS, None)
 
@@ -793,6 +813,12 @@ class NativeSplash:
         user32.InvalidateRect(hwnd, ctypes.byref(strip), False)
 
     def _on_message(self, hwnd, msg, wparam, lparam):
+        if msg == _WM_SETCURSOR:
+            # Windows asks before drawing the cursor over the card; answering with
+            # our own arrow keeps the hourglass the shell set during start-up from
+            # showing up whenever the mouse crosses the card.
+            user32.SetCursor(self._cursor)
+            return 1
         if msg == _WM_ERASEBKGND:
             # Every frame starts by blitting the pre-rendered card, which covers
             # the whole client area, so erasing first is pure flicker: Windows

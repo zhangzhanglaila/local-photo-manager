@@ -86,6 +86,15 @@ into the photo folder.*
   app theme for `system`) before Qt exists, so a dark-mode user gets the dark
   card. DPI awareness is now detected properly, so the card is drawn crisply
   instead of being stretched by Windows.
+- The card declares an arrow cursor and answers `WM_SETCURSOR` with it, so it
+  never asks for a busy pointer of its own. Measured caveat: on this machine the
+  pointer over the card still shows Windows' "application is starting" cursor
+  (arrow + hourglass) for the whole splash; it cleared 5.1 s in, exactly when the
+  main window was revealed, and stays unchanged under every lever the process has
+  (`SetCursor`, `SetForegroundWindow`, a click-through card, `WM_SETCURSOR`
+  returning TRUE, an offscreen regular window, pumping the main thread's queue).
+  The busy cursor is therefore the OS' own start-up indicator, and the only way to
+  clear it earlier is to show the main window earlier.
 - The gold fill of the wordmark follows the progress again. Moving the repaint to
   the footer alone left the wordmark frozen after the first frame, because its fill
   depends on the percentage but it sits above the footer. A progress step now also
