@@ -42,6 +42,7 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -101,6 +102,17 @@ _NAV_ICONS = (
 #: Offscreen test runs cannot drive QPropertyAnimation; keep them instant.
 _ANIMATIONS = os.environ.get("QT_QPA_PLATFORM", "").casefold() != "offscreen"
 
+
+def _theme_palette() -> QPalette:
+    """Return the palette that carries the app's theme roles.
+
+    A styled window's own palette can report a colourless ``Window`` (a
+    ``background: transparent`` rule makes Qt set one), which made every
+    "is this dark?" test answer yes inside this dialog.
+    """
+
+    app = QApplication.instance()
+    return app.palette() if app is not None else QPalette()
 
 class _AsyncValue(QWidget):
     """A value row that spins until its background probe returns."""
@@ -374,7 +386,7 @@ class _SettingsSwitch(QCheckBox):
         if not self.isEnabled():
             painter.setOpacity(0.45)
 
-        dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
+        dark = _theme_palette().color(QPalette.ColorRole.Window).lightness() < 128
         accent = QColor(_ACCENT_DARK if dark else _ACCENT_LIGHT)
         if self.isChecked():
             track = accent
@@ -624,7 +636,7 @@ class _ActionRow(QWidget):
         layout.addWidget(label, 1)
 
         chevron = QLabel(self)
-        colour = QColor(self.palette().color(QPalette.ColorRole.WindowText))
+        colour = QColor(_theme_palette().color(QPalette.ColorRole.WindowText))
         colour.setAlpha(110)
         chevron.setPixmap(
             load_icon(
@@ -755,7 +767,7 @@ class SettingsDialog(QDialog):
 
         self.close_button = QToolButton(self._shell)
         self.close_button.setObjectName("settingsCloseButton")
-        glyph = QColor(self.palette().color(QPalette.ColorRole.WindowText))
+        glyph = QColor(_theme_palette().color(QPalette.ColorRole.WindowText))
         glyph.setAlpha(160)
         self.close_button.setIcon(
             load_icon(
@@ -815,6 +827,10 @@ class SettingsDialog(QDialog):
         self._nav.setCurrentRow(0)
         self._nav_delegate.set_selected_row(0, animate=False)
         self.setStyleSheet(self._stylesheet())
+        #: Palette the current sheet was built from; ``changeEvent`` rebuilds it
+        #: when the theme changes while the dialog is open.
+        self._theme_sheet_key = self.palette().cacheKey()
+        self._applying_theme_sheet = False
         self._sync_card_geometry()
         # Do not probe face/OCR/search state here: resolving the device imports
         # onnxruntime and torch (about 0.7 s) and the import lock starves the GUI
@@ -1684,7 +1700,12 @@ class SettingsDialog(QDialog):
     # Appearance
     # ------------------------------------------------------------------
     def _stylesheet(self) -> str:
-        palette = self.palette()
+        # The application palette, not ``self.palette()``: this dialog's own
+        # palette reports a colourless Window (alpha 0, "#000000"), so the
+        # lightness test always said "dark" and the window stayed black after
+        # switching to light mode.
+        app = QApplication.instance()
+        palette = app.palette() if app is not None else self.palette()
         dark = palette.color(QPalette.ColorRole.Window).lightness() < 128
         if dark:
             shell, body_bg, nav_bg = "#1C1C1E", "#1C1C1E", "#171717"
@@ -2013,6 +2034,23 @@ class SettingsDialog(QDialog):
         self._allow_close = True
         self._remove_scrim()
         self.close()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        if event.type() == QEvent.Type.PaletteChange:
+            # The sheet is hand-built from hex tokens, so a theme switch while this
+            # dialog is open (that is where 浅色/深色 are picked) has to rebuild it;
+            # otherwise the window stayed black after choosing light mode.
+            key = self.palette().cacheKey()
+            if not getattr(self, "_applying_theme_sheet", False) and key != getattr(
+                self, "_theme_sheet_key", None
+            ):
+                self._applying_theme_sheet = True
+                try:
+                    self._theme_sheet_key = key
+                    self.setStyleSheet(self._stylesheet())
+                finally:
+                    self._applying_theme_sheet = False
+        super().changeEvent(event)
 
     def showEvent(self, event) -> None:  # noqa: N802
         self._opening = True

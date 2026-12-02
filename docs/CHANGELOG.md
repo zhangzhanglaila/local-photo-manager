@@ -13,6 +13,15 @@ into the photo folder.*
 
 ### Theme
 
+- Switching to 浅色 while the settings window was open left it black. Its sheet is
+  built from hex tokens chosen by an "is this dark?" test on `self.palette()`, and a
+  styled window reports a colourless `Window` (the `background: transparent` rule
+  makes Qt set one), so the test always answered "dark". The dialog now reads the
+  *application* palette, rebuilds its sheet when the palette changes, and does the
+  same for the switch and chevron glyphs that were tinted from `WindowText`.
+  Measured: dark `#1C1C1E` ↔ light `#FFFFFF` on a theme switch while the window is
+  open.
+
 - The dark palette now fills every role a widget can ask for. `_apply_palette`
   used to override a dozen roles and leave the rest at Qt's *light* defaults, so
   in dark mode `palette(midlight)` was near-white: the search history chips glowed,
