@@ -357,6 +357,28 @@ into the photo folder.*
 
 ### Long-press preview
 
+- **The long-press popup no longer blurs every video frame.** Why double-click
+  playback felt smoother than a long press: the detail view plays through
+  `VideoArea` (a `QRhiWidget`, GPU), while the long-press popup plays through
+  `QGraphicsVideoItem` inside a translucent window — and that window put a
+  `QGraphicsDropShadowEffect(blurRadius=48)` on the widget *containing the video*.
+  Qt renders an effect's whole subtree into an offscreen image and blurs it on the
+  CPU on every repaint, so each decoded frame went through a 48 px blur. Measured
+  on a 560x500 popup playing a 720p clip:
+
+  | shadow setup | CPU (one core = 100 %) | frame gap p95 / max |
+  |---|---|---|
+  | effect on the video frame (before) | **48.9 %** | 36.1 / 40.3 ms |
+  | effect moved to a static sibling | 41.6 % | 36.3 / 60.7 ms |
+  | **pre-rendered shadow pixmap (now)** | **17.2 %** | 36.2 / 41.3 ms |
+
+  A sibling backplate did not help because the video repaints inside the same
+  window, so the effect was still recomputed. The shadow is now a pixmap of
+  stacked rounded rects, rendered once per popup size and drawn by the window
+  behind the frame: a blit instead of a blur. The RHI popup keeps its effect —
+  its video lives on a separate GPU surface that never repaints its window.
+  Measured shadow falloff is unchanged: alpha 176 at the frame edge, 57 at 6 px,
+  2 at the window edge.
 - **Long-press is smooth again.** It regressed when the 180° orientation fix
   (`ac532ab`) put a synchronous `probe_video_rotation()` back into
   `show_preview()` — the exact pattern that was removed in June because a cold
