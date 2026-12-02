@@ -86,12 +86,12 @@ into the photo folder.*
   app theme for `system`) before Qt exists, so a dark-mode user gets the dark
   card. DPI awareness is now detected properly, so the card is drawn crisply
   instead of being stretched by Windows.
-- The eased progress is continuous. The step comes from the elapsed time
-  (exponential easing, capped at 40 %/s) instead of a fixed share of what is
-  left, and the bar is redrawn on every 33 ms tick while it moves, so a frame
-  the main thread delays — a heavy import holds the GIL — no longer leaves a
-  visible jump behind: 0.99 % median and 2.09 % maximum per frame with the main
-  thread deliberately busy.
+- The progress bar advances in steps, the way the reference card does: each
+  milestone moves the bar by a damped share of what is left (24 %, at least
+  0.4 %) on every second 33 ms tick. An earlier attempt made it time-based and
+  perfectly continuous, but the reference look is the stepped one, so it was
+  reverted while keeping the fix below (the bar no longer jumps because a frame
+  was dropped - it steps on purpose, always by the same amount).
 - The card is static apart from the progress line, the percentage and the gold
   fill of the wordmark. The 700 ms entrance that slid the content up 14 px and
   faded it in was removed: those first frames drew the text at a different
@@ -118,6 +118,15 @@ into the photo folder.*
   pixels off. The metrics now follow the Qt card (7 pt labels, 46 pt wordmark,
   34 px baseline, 22 px status row, 3 px track), and a capture of both renderers
   agrees to within 1-3 px per element.
+- The card is now visually the same as the Qt one, not just laid out the same.
+  The glow ramp is computed in device pixels (the square texture was stretched to
+  the ellipse, which made the falloff 1.6x too steep vertically and left the card
+  3 levels too bright at the top edge), the wordmark uses the real
+  `Segoe UI Light` family at 46 pt instead of a synthetic light weight that
+  rendered 1.6x darker, and text is drawn with greyscale antialiasing.
+  Measured against the reference screenshot: background at the top edge
+  (246,245,245) on both, wordmark 243 px wide / 246k ink against 238 px / 250k,
+  every label within 1-2 px.
 - Also fixed while comparing the two renderers: the solid fills inherited the
   stock black pen, so `RoundRect`/`Ellipse` outlined the progress line and the
   gold dot in black; the wordmark's measuring pass deleted a *cached* font, which

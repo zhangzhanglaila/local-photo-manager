@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import ctypes
 import json
-import math
 import os
 import threading
 import time
@@ -47,10 +46,6 @@ _SWP_NOSIZE = 0x0001
 _TRANSPARENT = 1
 _TIMER_ID = 1
 _TIMER_MS = 33
-#: Time constant of the progress easing: a bigger value glides longer per stage.
-_EASING_TAU = 0.55
-#: Upper bound on the visible speed (%/s), so a big milestone cannot sweep past.
-_MAX_RATE_PER_SECOND = 40.0
 #: GRADIENT_FILL_RECT_V is 1; 0 is the horizontal mode.
 _GRADIENT_FILL_RECT_V = 1
 
@@ -369,10 +364,10 @@ class NativeSplash:
         self._memdc = None
         self._backbuffer = None
         self._font_cache = {}
-        self._last_tick = time.perf_counter()
-        #: Percent drawn by the card, and the value it eases towards. The
-        #: easing keeps the number moving between coarse start-up milestones
-        #: instead of jumping in visible steps.
+        self._tick = 0
+        #: Percent drawn by the card, and the value it steps towards. The
+        #: slightly damped step keeps the number moving between coarse start-up
+        #: milestones without creeping continuously.
         self._progress = 0.0
         self._target = 0.0
         self._status = "正在启动…"
@@ -610,21 +605,35 @@ class NativeSplash:
     def _paint_glow(self, hdc, colours) -> None:
         """Paint the soft radial glow behind the wordmark.
 
-        The Qt card draws it as a ``QRadialGradient`` from ``gold_light`` at 14 %
-        alpha to transparent, so GDI needs a real alpha ramp. The previous version
-        painted 26 concentric ellipses in *solid* colours; the outermost one is
-        the card colour, so it covered the gradient with a flat disc and only the
-        innermost rings were tinted, which is why the native card looked washed
-        out next to the Qt one.
+        The Qt card draws it as a ``QRadialGradient``: a *circular* ramp from
+        ``gold_light`` at 14 % alpha to transparent, clipped to an ellipse twice
+        as wide as it is tall. The previous version painted 26 concentric opaque
+        ellipses (the outermost one in the card colour, so it wiped the gradient),
+        and the one after that scaled a square ramp to the ellipse, which made the
+        falloff 1.6x too steep vertically and left the card 3 levels too bright at
+        the top edge. The ramp is computed here in device pixels, so the card
+        matches the Qt one above and below the wordmark as well.
         """
 
         if msimg32 is None:  # pragma: no cover - defensive
             return
-        size = 64
+        radius_x = max(1, int(self._w * 0.46))
+        radius_y = max(1, int(radius_x * 0.62))
+        centre_x = self._w // 2
+        centre_y = int(self._h * 0.40)
+
+        # A quarter-size texture is enough for a ramp this soft and keeps the
+        # one-off cost of the Python loop at a few milliseconds. Its aspect ratio
+        # matches the destination, so the stretch is uniform.
+        scale = 4
+        tex_w = max(2, radius_x * 2 // scale)
+        tex_h = max(2, radius_y * 2 // scale)
+        step = radius_x * 2 / tex_w
+
         bmi = _BITMAPINFO()
         bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-        bmi.bmiHeader.biWidth = size
-        bmi.bmiHeader.biHeight = -size
+        bmi.bmiHeader.biWidth = tex_w
+        bmi.bmiHeader.biHeight = -tex_h
         bmi.bmiHeader.biPlanes = 1
         bmi.bmiHeader.biBitCount = 32
         bmi.bmiHeader.biCompression = 0  # BI_RGB
@@ -637,14 +646,17 @@ class NativeSplash:
             red = (tint >> 16) & 0xFF
             green = (tint >> 8) & 0xFF
             blue = tint & 0xFF
-            buffer = (ctypes.c_ubyte * (size * size * 4)).from_address(bits.value)
-            centre = (size - 1) / 2.0
-            for y in range(size):
-                dy = (y - centre) / centre
-                for x in range(size):
-                    dx = (x - centre) / centre
-                    alpha = 0.14 * max(0.0, 1.0 - (dx * dx + dy * dy) ** 0.5)
-                    index = (y * size + x) * 4
+            buffer = (ctypes.c_ubyte * (tex_w * tex_h * 4)).from_address(bits.value)
+            for row in range(tex_h):
+                dy = ((row + 0.5) * step - radius_y)
+                if abs(dy) >= radius_y:
+                    continue
+                for column in range(tex_w):
+                    dx = (column + 0.5) * step - radius_x
+                    if (dx / radius_x) ** 2 + (dy / radius_y) ** 2 > 1.0:
+                        continue
+                    alpha = 0.14 * max(0.0, 1.0 - (dx * dx + dy * dy) ** 0.5 / radius_x)
+                    index = (row * tex_w + column) * 4
                     buffer[index] = int(blue * alpha)  # premultiplied BGRA
                     buffer[index + 1] = int(green * alpha)
                     buffer[index + 2] = int(red * alpha)
@@ -652,10 +664,6 @@ class NativeSplash:
             memdc = gdi32.CreateCompatibleDC(hdc)
             previous = gdi32.SelectObject(memdc, bitmap)
             blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER with per-pixel alpha
-            radius_x = int(self._w * 0.46)
-            radius_y = int(radius_x * 0.62)
-            centre_x = self._w // 2
-            centre_y = int(self._h * 0.40)
             msimg32.AlphaBlend(
                 hdc,
                 centre_x - radius_x,
@@ -665,8 +673,8 @@ class NativeSplash:
                 memdc,
                 0,
                 0,
-                size,
-                size,
+                tex_w,
+                tex_h,
                 blend,
             )
             gdi32.SelectObject(memdc, previous)
@@ -709,23 +717,18 @@ class NativeSplash:
             user32.InvalidateRect(hwnd, None, False)
             return 0
         if msg == _WM_TIMER:
-            # Ease towards the last milestone so the number and the hairline keep
-            # moving between the coarse start-up stages. The step comes from the
-            # elapsed time rather than a fixed share of what is left, so a frame
-            # the main thread delays (an import holds the GIL) catches up instead
-            # of leaving a visible jump, and the bar is redrawn on every tick
-            # while it moves so the motion stays continuous.
-            now = time.perf_counter()
-            elapsed = max(now - self._last_tick, 1e-4)
-            self._last_tick = now
-            moving = self._progress < self._target
-            if moving:
-                factor = 1.0 - math.exp(-elapsed / _EASING_TAU)
-                step = (self._target - self._progress) * factor
-                step = min(step, _MAX_RATE_PER_SECOND * elapsed)
-                self._progress = min(self._target, self._progress + step)
-                if self._target - self._progress < 0.15:
-                    self._progress = self._target
+            # Step towards the last milestone between the coarse start-up stages,
+            # at half the timer rate: the reference card advances the bar in
+            # visible steps rather than a continuous creep, and halving the paint
+            # rate keeps the cost down while the main thread is still importing.
+            self._tick += 1
+            should_paint = self._tick % 2 == 0
+            if self._progress < self._target and should_paint:
+                self._progress = min(
+                    self._target,
+                    self._progress + max(0.4, (self._target - self._progress) * 0.24),
+                )
+            if should_paint:
                 user32.InvalidateRect(hwnd, None, False)
             return 0
         if msg == _WM_CLOSE:
@@ -927,7 +930,7 @@ class NativeSplash:
 
             # --- centre: wordmark that fills with gold as start-up advances
             brand = "iPhoto"
-            brand_size = max(24, int(61.33 * s))
+            brand_size = max(24, int(62.67 * s))
             words = self._draw_brand  # local alias for readability
             # Measure first: the fill clip needs the wordmark's span. ``_font``
             # hands back a *cached* font, so it must not be deleted here: doing
