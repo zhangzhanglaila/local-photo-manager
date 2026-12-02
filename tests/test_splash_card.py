@@ -57,3 +57,13 @@ def test_status_text_is_kept_for_the_metadata_row(qapp) -> None:
     splash = native_splash.NativeSplash()
     splash.set_status("正在打开照片库…")
     assert splash._status == "正在打开照片库…"
+
+
+def test_blend_mixes_two_colours() -> None:
+    start = 0x000000
+    end = 0xFFFFFF
+
+    assert native_splash.NativeSplash._blend(start, end, 0.0) == start
+    assert native_splash.NativeSplash._blend(start, end, 1.0) == end
+    middle = native_splash.NativeSplash._blend(start, end, 0.5)
+    assert middle == 0x7F7F7F

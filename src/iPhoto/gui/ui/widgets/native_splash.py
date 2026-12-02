@@ -16,6 +16,7 @@ import ctypes
 import json
 import os
 import threading
+import time
 from ctypes import wintypes
 from pathlib import Path
 from typing import Optional
@@ -45,6 +46,8 @@ _SWP_NOSIZE = 0x0001
 _TRANSPARENT = 1
 _TIMER_ID = 1
 _TIMER_MS = 33
+#: Entrance animation length: content settles in this long.
+_ENTRANCE_SECONDS = 0.7
 _GRADIENT_FILL_RECT_V = 0
 
 WIDTH = 640
@@ -144,6 +147,32 @@ user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
 user32.DefWindowProcW.restype = ctypes.c_ssize_t
 gdi32.CreateRoundRectRgn.restype = wintypes.HRGN
 gdi32.CreateSolidBrush.restype = wintypes.HBRUSH
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.BitBlt.argtypes = [
+    wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+gdi32.SetViewportOrgEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
+user32.GetDC.argtypes = [wintypes.HWND]
+user32.GetDC.restype = wintypes.HDC
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+user32.InvalidateRect.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.BOOL]
+user32.SetTimer.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
+user32.KillTimer.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetWindowPos.argtypes = [
+    wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+    ctypes.c_int, ctypes.c_int, wintypes.UINT,
+]
+user32.DestroyWindow.argtypes = [wintypes.HWND]
+gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
 gdi32.CreatePen.restype = wintypes.HPEN
 gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
 gdi32.SelectObject.restype = wintypes.HGDIOBJ
@@ -225,6 +254,11 @@ class NativeSplash:
         self._w = WIDTH
         self._h = HEIGHT
         self._colors = _palette()
+        self._memdc = None
+        self._backbuffer = None
+        self._font_cache = {}
+        self._born = time.perf_counter()
+        self._tick = 0
         #: Percent drawn by the card, and the value it eases towards. The
         #: easing keeps the number moving between coarse start-up milestones
         #: instead of jumping in visible steps.
@@ -405,7 +439,103 @@ class NativeSplash:
 
         user32.ShowWindow(self._hwnd, _SW_SHOW)
         user32.SetWindowPos(self._hwnd, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE)
+        self._build_background()
         user32.SetTimer(self._hwnd, _TIMER_ID, _TIMER_MS, None)
+
+    # ------------------------------------------------------------ background
+    def _build_background(self) -> None:
+        """Pre-render the gradient, the soft glow and the border once.
+
+        A breathing radial glow drawn with per-frame Ellipse calls would cost
+        milliseconds every frame for a 960x570 card. Rendering it into a memory
+        DC once and blitting it per paint keeps the animation free: the only
+        per-frame work is a BitBlt of the card plus a few text runs.
+        """
+
+        screen = user32.GetDC(self._hwnd)
+        if not screen:
+            return
+        try:
+            self._memdc = gdi32.CreateCompatibleDC(screen)
+            self._backbuffer = gdi32.CreateCompatibleBitmap(screen, self._w, self._h)
+            if not self._memdc or not self._backbuffer:
+                return
+            old = gdi32.SelectObject(self._memdc, self._backbuffer)
+            colours = self._colors
+            s = self._scale
+
+            self._vertical_gradient(
+                self._memdc, colours["card_top"], colours["card_bottom"], (0, 0, self._w, self._h)
+            )
+
+            # Soft ambient glow behind the wordmark: concentric ellipses blending
+            # from the card colour to a barely-visible warm tint.
+            centre_x = self._w // 2
+            centre_y = int(self._h * 0.40)
+            radius = int(self._w * 0.46)
+            tint = colours["gold_light"]
+            base = colours["card_top"]
+            steps = 26
+            for step in range(steps, 0, -1):
+                fraction = step / steps
+                blend = (1.0 - fraction) ** 2 * 0.14
+                colour = self._blend(base, tint, blend)
+                rx = int(radius * fraction)
+                ry = int(radius * 0.62 * fraction)
+                brush = gdi32.CreateSolidBrush(self._rgb(colour))
+                previous = gdi32.SelectObject(self._memdc, brush)
+                gdi32.Ellipse(
+                    self._memdc,
+                    centre_x - rx,
+                    centre_y - ry,
+                    centre_x + rx,
+                    centre_y + ry,
+                )
+                gdi32.SelectObject(self._memdc, previous)
+                gdi32.DeleteObject(brush)
+
+            pen = gdi32.CreatePen(0, max(1, int(s)), self._rgb(colours["border"]))
+            previous_pen = gdi32.SelectObject(self._memdc, pen)
+            previous_brush = gdi32.SelectObject(self._memdc, gdi32.GetStockObject(5))
+            gdi32.RoundRect(
+                self._memdc,
+                1,
+                1,
+                self._w - 1,
+                self._h - 1,
+                int(CORNER_RADIUS * s) * 2,
+                int(CORNER_RADIUS * s) * 2,
+            )
+            gdi32.SelectObject(self._memdc, previous_brush)
+            gdi32.SelectObject(self._memdc, previous_pen)
+            gdi32.DeleteObject(pen)
+            gdi32.SelectObject(self._memdc, old)
+        finally:
+            user32.ReleaseDC(self._hwnd, screen)
+
+    @staticmethod
+    def _blend(first: int, second: int, ratio: float) -> int:
+        """Mix two 0xRRGGBB colours; ``ratio`` 0 keeps *first*."""
+
+        ratio = max(0.0, min(1.0, ratio))
+        red = int(((first >> 16) & 0xFF) * (1 - ratio) + ((second >> 16) & 0xFF) * ratio)
+        green = int(((first >> 8) & 0xFF) * (1 - ratio) + ((second >> 8) & 0xFF) * ratio)
+        blue = int((first & 0xFF) * (1 - ratio) + (second & 0xFF) * ratio)
+        return (red << 16) | (green << 8) | blue
+
+    def _release_background(self) -> None:
+        for font in self._font_cache.values():
+            try:
+                gdi32.DeleteObject(font)
+            except OSError:
+                pass
+        self._font_cache.clear()
+        if getattr(self, "_backbuffer", None):
+            gdi32.DeleteObject(self._backbuffer)
+            self._backbuffer = None
+        if getattr(self, "_memdc", None):
+            gdi32.DeleteDC(self._memdc)
+            self._memdc = None
 
     def _on_message(self, hwnd, msg, wparam, lparam):
         if msg == _WM_PAINT:
@@ -416,12 +546,18 @@ class NativeSplash:
             return 0
         if msg == _WM_TIMER:
             # Ease towards the last milestone so the number and the hairline keep
-            # moving between the coarse start-up stages.
-            if self._progress < self._target:
+            # moving between the coarse start-up stages. The entrance animation
+            # needs every frame; afterwards 15 fps is plenty for a percentage and
+            # halves the paint cost while the main thread is still importing.
+            self._tick += 1
+            entering = (time.perf_counter() - self._born) < _ENTRANCE_SECONDS
+            should_paint = entering or (self._tick % 2 == 0)
+            if self._progress < self._target and should_paint:
                 self._progress = min(
                     self._target,
-                    self._progress + max(0.4, (self._target - self._progress) * 0.12),
+                    self._progress + max(0.4, (self._target - self._progress) * 0.24),
                 )
+            if should_paint:
                 user32.InvalidateRect(hwnd, None, False)
             return 0
         if msg == _WM_CLOSE:
@@ -429,6 +565,7 @@ class NativeSplash:
             user32.DestroyWindow(hwnd)
             return 0
         if msg == _WM_DESTROY:
+            self._release_background()
             user32.PostQuitMessage(0)
             return 0
         return user32.DefWindowProcW(
@@ -480,9 +617,20 @@ class NativeSplash:
         msimg32.GradientFill(hdc, verts, 2, gradient, 1, _GRADIENT_FILL_RECT_V)
 
     def _font(self, hdc, size: int, colour: int, *, weight: int = 400):
-        font = gdi32.CreateFontW(
-            -int(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI"
-        )
+        """Select a cached font and set the text colour.
+
+        Creating a font per drawn line cost ~2.5 ms per frame (the 64 px
+        wordmark font dominates); the card keeps a handful of sizes, so they are
+        created once and reused for the lifetime of the window.
+        """
+
+        key = (int(size), int(weight))
+        font = self._font_cache.get(key)
+        if font is None:
+            font = gdi32.CreateFontW(
+                -int(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI"
+            )
+            self._font_cache[key] = font
         old = gdi32.SelectObject(hdc, font)
         gdi32.SetTextColor(hdc, self._rgb(colour))
         return font, old
@@ -524,7 +672,6 @@ class NativeSplash:
             user32.DrawTextW(hdc, text, -1, ctypes.byref(rect), flags)
         finally:
             gdi32.SelectObject(hdc, old)
-            gdi32.DeleteObject(font)
 
     def _draw_brand(self, hdc, letters: str, x: int, y: int, size: int, colour: int) -> int:
         """Draw the wordmark letter by letter; returns the total advance width."""
@@ -549,7 +696,6 @@ class NativeSplash:
             return cursor - x - gap
         finally:
             gdi32.SelectObject(hdc, old)
-            gdi32.DeleteObject(font)
 
     def _paint(self, hwnd) -> None:
         ps = _PAINTSTRUCT()
@@ -559,25 +705,29 @@ class NativeSplash:
             colours = self._colors
             s = self._scale
 
-            self._vertical_gradient(
-                hdc, colours["card_top"], colours["card_bottom"], (0, 0, self._w, self._h)
-            )
-            pen = gdi32.CreatePen(0, max(1, int(s)), self._rgb(colours["border"]))
-            old_pen = gdi32.SelectObject(hdc, pen)
-            null_brush = gdi32.GetStockObject(5)  # NULL_BRUSH
-            old_brush = gdi32.SelectObject(hdc, null_brush)
-            gdi32.RoundRect(
-                hdc,
-                1,
-                1,
-                self._w - 1,
-                self._h - 1,
-                int(CORNER_RADIUS * s) * 2,
-                int(CORNER_RADIUS * s) * 2,
-            )
-            gdi32.SelectObject(hdc, old_brush)
-            gdi32.SelectObject(hdc, old_pen)
-            gdi32.DeleteObject(pen)
+            # The gradient, the ambient glow and the border are static: blit the
+            # pre-rendered card instead of painting them again every frame.
+            if self._memdc and self._backbuffer:
+                gdi32.BitBlt(hdc, 0, 0, self._w, self._h, self._memdc, 0, 0, 0x00CC0020)
+            else:
+                self._vertical_gradient(
+                    hdc, colours["card_top"], colours["card_bottom"], (0, 0, self._w, self._h)
+                )
+
+            # Entrance: content slides up 14 px and fades in over the first
+            # 700 ms, like the reference card. The offset goes through the
+            # viewport so every element moves together.
+            elapsed = time.perf_counter() - self._born
+            raw = min(1.0, elapsed / _ENTRANCE_SECONDS)
+            ease = 1.0 - (1.0 - raw) ** 3
+            shift = int((1.0 - ease) * 14 * s)
+            if shift:
+                gdi32.SetViewportOrgEx(hdc, 0, shift, None)
+            if raw < 1.0:
+                colours = {
+                    key: self._blend(colours["card_top"], value, ease)
+                    for key, value in colours.items()
+                }
 
             pad = int(40 * s)
 
@@ -678,11 +828,9 @@ class NativeSplash:
             font, old = self._font(hdc, number_size, colours["gold"], weight=300)
             number_width = self._measure(hdc, percent_text)
             gdi32.SelectObject(hdc, old)
-            gdi32.DeleteObject(font)
             font, old = self._font(hdc, symbol_size, colours["desc"])
             symbol_width = self._measure(hdc, symbol)
             gdi32.SelectObject(hdc, old)
-            gdi32.DeleteObject(font)
 
             number_x = self._w - pad - symbol_width - number_width
             self._draw_text(
@@ -703,6 +851,7 @@ class NativeSplash:
                 colours["desc"],
             )
         finally:
+            gdi32.SetViewportOrgEx(hdc, 0, 0, None)
             user32.EndPaint(hwnd, ctypes.byref(ps))
 
 

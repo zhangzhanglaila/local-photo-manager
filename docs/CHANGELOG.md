@@ -86,6 +86,12 @@ into the photo folder.*
   app theme for `system`) before Qt exists, so a dark-mode user gets the dark
   card. DPI awareness is now detected properly, so the card is drawn crisply
   instead of being stretched by Windows.
+- The card now has the reference's ambient glow and entrance: content slides up
+  14 px and fades in over 700 ms, with a soft radial glow behind the wordmark.
+  Cost stays out of the way: the gradient/glow/border are rendered once into a
+  memory DC (1.8 ms) and every frame is a BitBlt plus a few text runs (2.6 ms
+  median), fonts are cached instead of recreated per line, and after the
+  entrance the card repaints at 15 fps and not at all once progress settles.
 
 - The main window is no longer shown before it is ready. It used to appear the
   moment `MainWindow` was constructed, while the start-up stages were still

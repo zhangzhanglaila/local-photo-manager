@@ -14,6 +14,7 @@ from PySide6.QtGui import (
     QFontMetrics,
     QLinearGradient,
     QPainter,
+    QRadialGradient,
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -141,6 +142,26 @@ class SplashScreen(QWidget):
         painter.setBrush(gradient)
         painter.setPen(QColor(colours["border"]))
         painter.drawRoundedRect(rect, 18, 18)
+
+        # Soft ambient glow behind the wordmark, like the native card (which
+        # renders it once into a back buffer).
+        glow = QRadialGradient(
+            QPointF(self.width() / 2.0, self.height() * 0.40),
+            self.width() * 0.46,
+        )
+        tint = QColor(colours["gold_light"])
+        tint.setAlphaF(0.14)
+        glow.setColorAt(0.0, tint)
+        clear = QColor(colours["top"])
+        clear.setAlphaF(0.0)
+        glow.setColorAt(1.0, clear)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(
+            QPointF(self.width() / 2.0, self.height() * 0.40),
+            self.width() * 0.46,
+            self.width() * 0.46 * 0.62,
+        )
 
         pad = 40
         width = self.width()
