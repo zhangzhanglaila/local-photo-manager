@@ -29,6 +29,20 @@ into the photo folder.*
   queues missing rows through `request_row()`; they repaint via `row_changed`.
 - One wheel notch travels half as far (`WHEEL_STEP_RATIO = 0.5`, ~1.4 rows).
 
+### Search ranking
+
+- Results are no longer shown newest-first. The worker already ranked hits, but
+  the gallery rebuilt the query as `AssetQuery(asset_ids=…)`, whose default
+  `created_at DESC` order re-sorted everything by date — the ranking never
+  reached the grid. Search now asks for `RELEVANCE_ORDER` and the query service
+  keeps the given id order (paging included).
+- The ranking itself is now explicit tiers instead of one numeric sort: photos
+  whose recognised text contains the query (OCR) come first, then visual
+  embedding matches, then reverse-geocoded place matches. The scores are not
+  comparable — OCR confidence is a recognition score, cosine similarity is a
+  visual one — so a numeric sort across sources was arbitrary. A photo that
+  matches both text and image is listed once, as the text hit.
+
 ### Face scan / extra roots
 
 - Fixed the People scan re-detecting the same ~1000 photos on **every** launch

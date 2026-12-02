@@ -13,7 +13,7 @@ from ...application.ports import AssetRepositoryPort
 from ...cache.index_store import get_global_repository
 from ...config import RECENTLY_DELETED_DIR_NAME
 from ...domain.models.core import MediaType
-from ...domain.models.query import AssetQuery, SortOrder
+from ...domain.models.query import AssetQuery, RELEVANCE_ORDER, SortOrder
 from ...utils.logging import get_logger
 
 _LOGGER = get_logger()
@@ -381,10 +381,17 @@ class LibraryAssetQueryService:
             for row in self._repository().get_rows_by_ids(ids).values()
             if self._row_matches_query(row, base_query)
         ]
-        rows.sort(
-            key=lambda row: self._sort_key_for_query(row, query),
-            reverse=self._sort_descending(query),
-        )
+        if query.order_by == RELEVANCE_ORDER:
+            # Rebuild the caller's order: ``get_rows_by_ids`` returns a dict keyed
+            # by id, so its iteration order is the SQL result order (date), which
+            # would silently replace the search worker's relevance ranking.
+            by_id = {str(row.get("id")): row for row in rows}
+            rows = [by_id[asset_id] for asset_id in ids if asset_id in by_id]
+        else:
+            rows.sort(
+                key=lambda row: self._sort_key_for_query(row, query),
+                reverse=self._sort_descending(query),
+            )
         self._asset_id_rows_cache = (cache_key, rows)
         return rows
 
@@ -410,10 +417,19 @@ class LibraryAssetQueryService:
             rows = repository.read_all(sort_by_date=False, filter_hidden=False)
 
         filtered = [dict(row) for row in self._filter_rows(rows, query)]
-        filtered.sort(
-            key=lambda row: self._sort_key_for_query(row, query),
-            reverse=self._sort_descending(query),
-        )
+        if query.order_by == RELEVANCE_ORDER:
+            position = {
+                asset_id: index
+                for index, asset_id in enumerate(
+                    str(asset_id) for asset_id in query.asset_ids
+                )
+            }
+            filtered.sort(key=lambda row: position.get(str(row.get("id")), len(position)))
+        else:
+            filtered.sort(
+                key=lambda row: self._sort_key_for_query(row, query),
+                reverse=self._sort_descending(query),
+            )
         return iter(self._slice_materialized_rows(filtered, query))
 
     def _filter_rows(

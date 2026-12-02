@@ -16,7 +16,7 @@ from iPhoto.application.services.location_asset_service import (
 from iPhoto.application.contracts.runtime_entry_contract import RuntimeEntryContract
 from iPhoto.config import ALL_PHOTOS_TITLE, DEFAULT_EXCLUDE, DEFAULT_INCLUDE, RECENTLY_DELETED_DIR_NAME
 from iPhoto.domain.models.core import MediaType
-from iPhoto.domain.models.query import AssetQuery
+from iPhoto.domain.models.query import AssetQuery, RELEVANCE_ORDER
 from iPhoto.gui.menus.core import MenuContext
 from iPhoto.gui.coordinators.location_selection_session import LocationSelectionSession
 from iPhoto.gui.facade import AppFacade
@@ -758,13 +758,21 @@ class GalleryViewModel(BaseViewModel):
             self._store.count(),
         )
 
-    def show_search_results(self, asset_ids: list[str]) -> None:
+    def show_search_results(
+        self, asset_ids: list[str], *, preserve_order: bool = False
+    ) -> None:
         """Display search results in the gallery.
 
         Parameters
         ----------
         asset_ids : list[str]
-            List of asset IDs to display, ordered by relevance.
+            List of asset IDs to display.
+        preserve_order : bool
+            Keep *asset_ids*' order instead of sorting by date. Semantic search
+            passes ``True``: its list is ranked (literal text hits, then visual
+            matches, then place matches) and the default date sort used to
+            discard that ranking entirely. Album/person groupings keep the
+            date order.
         """
         if not asset_ids:
             # Empty the grid for real: returning early left the previous search's
@@ -784,7 +792,10 @@ class GalleryViewModel(BaseViewModel):
             return
 
         root = self._context.library.root()
-        query = AssetQuery(asset_ids=asset_ids)
+        query = AssetQuery(
+            asset_ids=asset_ids,
+            order_by=RELEVANCE_ORDER if preserve_order else "created_at",
+        )
 
         self._store.cancel_pending_load()
         self.current_section.value = "search_results"

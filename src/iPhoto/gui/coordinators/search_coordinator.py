@@ -334,7 +334,8 @@ class SearchCoordinator(QObject):
         total_count = len(results)
         ui.gallery_page.show_search_results_header(query, total_count)
         asset_ids = [r["asset_id"] for r in results]
-        self._gallery_vm.show_search_results(asset_ids)
+        # The worker already ordered the list by relevance; keep it.
+        self._gallery_vm.show_search_results(asset_ids, preserve_order=True)
 
         # Scroll to top
         ui.grid_view.scrollToTop()
@@ -457,7 +458,7 @@ class SearchCoordinator(QObject):
             return
 
         asset_ids = [r.asset_id for r in results]
-        self._gallery_vm.show_search_results(asset_ids)
+        self._gallery_vm.show_search_results(asset_ids, preserve_order=True)
         self._status_bar.show_message(
             tr("search.results.found", count=len(results), query=query)
         )

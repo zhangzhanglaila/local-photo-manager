@@ -440,10 +440,19 @@ class SearchThread(QThread):
                 {
                     "asset_id": all_embeddings[index]["asset_id"],
                     "score": float(sim_scores[index]),
+                    "source": "semantic",
                 }
                 for index in keep_indices
             ]
 
+            # Result order is relevance, and the gallery now preserves it
+            # (``AssetQuery(order_by="relevance")``). The order is built in
+            # explicit tiers because the scores are not comparable: OCR
+            # confidence is a recognition score, cosine similarity is a visual
+            # one. A photo whose *text* contains the query is a literal answer,
+            # so it comes before photos the model merely considers similar;
+            # reverse-geocoded place matches come last.
+            text_results: list[dict] = []
             # OCR text search (if available). Similar-photo searches are
             # purely visual, so they skip the text index.
             if self._similar_to is None:
@@ -451,24 +460,22 @@ class SearchThread(QThread):
                     from iPhoto.ai.db.ocr_database import get_ocr_repository
 
                     ocr_repo = get_ocr_repository(self._library_root)
-                    ocr_hits = ocr_repo.search(self._query, limit=200)
-                    seen_ids = {r["asset_id"] for r in results}
-                    for hit in ocr_hits:
-                        if hit.asset_id not in seen_ids:
-                            results.append(
-                                {
-                                    "asset_id": hit.asset_id,
-                                    "score": min(hit.confidence, 1.0),
-                                    "source": "ocr",
-                                }
-                            )
-                            seen_ids.add(hit.asset_id)
-                    results.sort(key=lambda x: x["score"], reverse=True)
+                    # The repository already ranks: FTS5 ``rank`` when the query
+                    # tokenises, otherwise highest OCR confidence first.
+                    for hit in ocr_repo.search(self._query, limit=200):
+                        text_results.append(
+                            {
+                                "asset_id": hit.asset_id,
+                                "score": min(hit.confidence, 1.0),
+                                "source": "ocr",
+                            }
+                        )
                 except Exception:
                     logging.getLogger(__name__).debug(
                         "OCR text search failed", exc_info=True
                     )
 
+            location_results: list[dict] = []
             # Location search: a plain text query also matches the
             # reverse-geocoded place name ("武汉", "Tokyo"), so "武汉"
             # finds geotagged photos even when the image model does not
@@ -480,11 +487,8 @@ class SearchThread(QThread):
                         self._query,
                         session_rows(self._library_session, self._library_root),
                     )
-                    seen_ids = {r["asset_id"] for r in results}
                     for asset_id, label in location_hits:
-                        if asset_id in seen_ids:
-                            continue
-                        results.append(
+                        location_results.append(
                             {
                                 "asset_id": asset_id,
                                 "score": 0.0,
@@ -492,16 +496,26 @@ class SearchThread(QThread):
                                 "location": label,
                             }
                         )
-                        seen_ids.add(asset_id)
                 except Exception:
                     logging.getLogger(__name__).debug(
                         "Location search failed", exc_info=True
                     )
 
+            # One row per photo, first tier wins: a photo that both contains the
+            # text and looks similar is reported as the text hit, which is the
+            # stronger claim and explains why it ranked first.
+            ordered: list[dict] = []
+            seen_ids: set[str] = set()
+            for item in (*text_results, *results, *location_results):
+                if item["asset_id"] in seen_ids:
+                    continue
+                seen_ids.add(item["asset_id"])
+                ordered.append(item)
+
             # Keep the whole match set: the cutoff already decides what
             # belongs here, and the gallery loads result windows lazily.
 
-            self.finished.emit(results, "")
+            self.finished.emit(ordered, "")
 
         except Exception as e:
             logging.getLogger(__name__).error("Search failed: %s", e)

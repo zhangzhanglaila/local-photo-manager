@@ -11,6 +11,11 @@ class SortOrder(Enum):
     ASC = "ASC"
     DESC = "DESC"
 
+#: ``AssetQuery.order_by`` value that keeps the caller's id order instead of
+#: re-sorting by a column. Semantic search produces a relevance order (literal
+#: text hits first, then visual matches) that the gallery must not undo.
+RELEVANCE_ORDER = "relevance"
+
 @dataclass
 class AssetQuery:
     """Asset query object - Fluent API for building query conditions"""

@@ -224,3 +224,57 @@ def test_search_worker_includes_ocr_text_hits(monkeypatch) -> None:
         result["asset_id"] == "asset-ocr" and result.get("source") == "ocr"
         for result in results
     )
+
+
+def test_text_hits_rank_before_visual_matches_and_absorb_duplicates(monkeypatch) -> None:
+    """Literal text matches come first, and a photo is listed once.
+
+    The scores are not comparable (OCR confidence vs. cosine similarity), so the
+    order is a source tier list rather than a numeric sort: text, then visual,
+    then place. A photo that matches both is reported as the text hit.
+    """
+
+    from iPhoto.ai.db import ocr_database
+    from iPhoto.ai.ocr.models import OCRSearchResult
+
+    _install_fakes(monkeypatch)
+
+    class _OcrRepo:
+        def search(self, query, limit=100):
+            return [
+                OCRSearchResult(
+                    asset_id="asset-a",
+                    asset_rel="a.jpg",
+                    text="dog license",
+                    confidence=0.92,
+                    rank=0.0,
+                ),
+                OCRSearchResult(
+                    asset_id="asset-ocr",
+                    asset_rel="ocr.jpg",
+                    text="dog",
+                    confidence=0.98,
+                    rank=0.0,
+                ),
+            ]
+
+    monkeypatch.setattr(ocr_database, "get_ocr_repository", lambda root: _OcrRepo())
+    coordinator = _Coordinator()
+    SearchCoordinator.handle_search_requested(coordinator, "dog")
+    thread = coordinator._search_threads[-1]
+    captured: list[tuple] = []
+    thread.finished.connect(lambda results, error: captured.append((results, error)))
+
+    thread.run()
+
+    results, error = captured[-1]
+    assert error == ""
+    ids = [result["asset_id"] for result in results]
+    assert ids[:2] == ["asset-a", "asset-ocr"]
+    assert ids.count("asset-a") == 1
+    assert results[0]["source"] == "ocr"
+    assert {result["asset_id"]: result["source"] for result in results} == {
+        "asset-a": "ocr",
+        "asset-ocr": "ocr",
+        "asset-b": "semantic",
+    }

@@ -7,7 +7,7 @@ from typing import Any
 from iPhoto.infrastructure.services.library_asset_query_service import LibraryAssetQueryService
 from iPhoto.config import RECENTLY_DELETED_DIR_NAME
 from iPhoto.domain.models.core import MediaType
-from iPhoto.domain.models.query import AssetQuery
+from iPhoto.domain.models.query import AssetQuery, RELEVANCE_ORDER
 
 
 class _Repository:
@@ -215,6 +215,31 @@ def test_asset_id_query_uses_rows_by_id_and_keeps_library_relative_rows(tmp_path
 
     assert [row["id"] for row in rows] == ["b", "a"]
     assert [row["rel"] for row in rows] == ["Trip/b.jpg", "Trip/a.jpg"]
+
+
+def test_relevance_query_keeps_the_caller_id_order(tmp_path: Path) -> None:
+    """Search rankings must survive the gallery's windowing query."""
+
+    library_root = tmp_path / "Library"
+    repo = _Repository()
+    service = LibraryAssetQueryService(library_root, repository_factory=lambda _root: repo)
+
+    rows = list(
+        service.read_query_asset_rows(
+            library_root,
+            AssetQuery(asset_ids=["a", "b"], order_by=RELEVANCE_ORDER),
+        )
+    )
+
+    assert [row["id"] for row in rows] == ["a", "b"]
+
+    window = list(
+        service.read_query_asset_rows(
+            library_root,
+            AssetQuery(asset_ids=["a", "b"], order_by=RELEVANCE_ORDER, offset=1, limit=1),
+        )
+    )
+    assert [row["id"] for row in window] == ["b"]
 
 
 def test_album_id_query_filters_in_memory_rows(tmp_path: Path) -> None:
