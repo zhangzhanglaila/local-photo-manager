@@ -28,15 +28,16 @@ from PySide6.QtWidgets import (
     QCalendarWidget,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from .line_edit_menu import ThemedLineEdit
 
-class _SpinEdit(QLineEdit):
+
+class _SpinEdit(ThemedLineEdit):
     """A compact spin-edit with up/down arrows that support long-press repeat."""
 
     valueChanged = Signal()

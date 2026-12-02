@@ -10,7 +10,6 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
-    QLineEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -18,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .flow_layout import FlowLayout
+from .line_edit_menu import ThemedLineEdit
 
 if TYPE_CHECKING:
     from ...people.records import PersonSummary
@@ -132,7 +132,7 @@ class PersonMapPanel(QWidget):
         layout.addWidget(title)
 
         # Search box
-        self._search = QLineEdit()
+        self._search = ThemedLineEdit()
         self._search.setPlaceholderText("搜索人物...")
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._filter_list)

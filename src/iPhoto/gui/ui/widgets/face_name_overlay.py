@@ -7,11 +7,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QEnterEvent, QIcon, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QCompleter, QLabel, QLineEdit, QListView, QToolTip, QWidget
+from PySide6.QtWidgets import QCompleter, QLabel, QListView, QToolTip, QWidget
 
 from iPhoto.people.records import PersonSummary
 from iPhoto.people.records import AssetFaceAnnotation
 from ....i18n import tr
+from .line_edit_menu import ThemedLineEdit
 
 _LABEL_MARGIN_X = 10
 _LABEL_MARGIN_Y = 4
@@ -76,7 +77,7 @@ class _FaceNameChip(QLabel):
         super().mousePressEvent(event)
 
 
-class _FaceNameEditor(QLineEdit):
+class _FaceNameEditor(ThemedLineEdit):
     commitRequested = Signal()
     cancelRequested = Signal()
 

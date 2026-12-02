@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ....i18n import tr
 from ..icon import load_icon
+from .line_edit_menu import show_standard_context_menu
 from .search_popup import SearchPopup
 
 
@@ -79,9 +80,18 @@ class SearchInput(QLineEdit):
         # Opening the suggestion list is tied to a deliberate click (or Ctrl+F).
         # Focus alone is not intent: hiding the view that owned focus hands it
         # back to this field — e.g. clicking "People" — and the dropdown used to
-        # pop open every time that happened.
+        # pop open every time that happened. The right button is not intent
+        # either: it belongs to the edit menu.
         super().mousePressEvent(event)
-        self.popup_requested.emit()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.popup_requested.emit()
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        # Qt's built-in edit menu is not covered by the application's menu
+        # stylesheet and painted as a black rectangle. Show the same menu through
+        # the shared styling instead.
+        show_standard_context_menu(self, event.globalPos())
+        event.accept()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key.Key_Escape:

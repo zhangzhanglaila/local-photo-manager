@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
     QMenu,
     QPushButton,
@@ -45,6 +44,7 @@ from .info_panel_chrome import InfoPanelChromeMixin
 from .info_panel_content import InfoPanelContentMixin
 from .info_panel_formatters import _FormattedMetadata, InfoPanelFormattingMixin  # noqa: F401
 from .info_panel_location import InfoPanelLocationMixin
+from .line_edit_menu import ThemedLineEdit
 from .main_window_metrics import TITLE_BAR_HEIGHT, WINDOW_CONTROL_BUTTON_SIZE, WINDOW_CONTROL_GLYPH_SIZE
 from .people_dashboard_dialogs import GroupPeopleDialog
 
@@ -525,7 +525,7 @@ class InfoPanel(
         self._location_editor_layout.setContentsMargins(0, 0, 0, 0)
         self._location_editor_layout.setSpacing(8)
 
-        self._location_editor = QLineEdit(self._location_editor_row)
+        self._location_editor = ThemedLineEdit(self._location_editor_row)
         self._location_editor.setClearButtonEnabled(True)
         self._location_editor.setCursor(Qt.CursorShape.IBeamCursor)
         self._location_editor.setPlaceholderText("Assign a Location")

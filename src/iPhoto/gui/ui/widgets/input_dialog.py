@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QToolButton,
     QVBoxLayout,
@@ -23,6 +22,7 @@ from PySide6.QtWidgets import (
 from ....i18n import tr
 from ..icon import load_icon
 from .dialog_theme import dialog_tokens
+from .line_edit_menu import ThemedLineEdit
 
 _DEFAULT_WIDTH = 420
 
@@ -88,7 +88,7 @@ class InputDialog(QDialog):
         label_widget.setWordWrap(True)
         body_layout.addWidget(label_widget)
 
-        self._line_edit = QLineEdit(body)
+        self._line_edit = ThemedLineEdit(body)
         self._line_edit.setObjectName("inputField")
         self._line_edit.setText(text)
         self._line_edit.setPlaceholderText(placeholder)

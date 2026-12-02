@@ -11,6 +11,19 @@ v6.1.0 are retained as historical context from the upstream iPhotron project.
 trusted: 65 failing tests, intermittent native aborts, and state files written
 into the photo folder.*
 
+### Context menus
+
+- Right-clicking the search box showed a black rectangle instead of the edit
+  menu. `QLineEdit` raises that menu itself, so it never went through
+  `apply_menu_style()`; with the header's palette it painted with a `#000000`
+  window colour and no stylesheet (measured: mean lightness 9/255, against
+  237/255 for the styled menu). `ThemedLineEdit` / `show_standard_context_menu()`
+  now show the same styled menu as every other popup, and the search box no
+  longer opens its suggestion dropdown on a right-click.
+- The same menu is used for the location editor, the person-map search field,
+  dialog text inputs, the face-name editor and the timeline spin edit, which had
+  the identical black popup.
+
 ### Browsing performance
 
 - Fixed the gallery reload loop that pinned the CPU: `_window_needs_reload()`
