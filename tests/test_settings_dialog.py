@@ -170,7 +170,17 @@ def test_choice_controls_drive_the_shared_actions(chrome) -> None:
         assert header.theme_group.actions()[theme_combo.currentIndex()].isChecked()
 
         # …and picking another entry checks that action (and only that one).
+        #
+        # The pick has to come through ``activated``: ``setCurrentIndex`` also fires
+        # while the page is built, and triggering the action there re-applied the
+        # theme (and rewrote the settings file) every time the window opened.
         theme_combo.setCurrentIndex(2)
+        assert header.theme_dark.isChecked() is False
+
+        theme_combo.activated[int].emit(2)
+        # The switch is deferred by one turn so the "正在切换…" badge can be painted
+        # before the palette change blocks the GUI thread.
+        QTest.qWait(60)
         assert header.theme_dark.isChecked()
         assert header.theme_system.isChecked() is False
     finally:

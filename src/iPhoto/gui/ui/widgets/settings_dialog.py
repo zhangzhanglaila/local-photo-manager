@@ -156,6 +156,61 @@ class _AsyncValue(QWidget):
         return self.label.text()
 
 
+class _ThemeSwitchBadge(QWidget):
+    """Inline "正在切换…" indicator shown while the appearance is being applied.
+
+    Recolouring the application is synchronous on the GUI thread. On a busy window
+    (a large gallery, an indexing pass) that blocks for long enough that the window
+    looks dead: the option just picked still shows the old colours and nothing else
+    moves. The badge is painted *before* the switch starts, so the click always has
+    a visible answer; a switch that finishes quickly never shows it for more than a
+    frame.
+    """
+
+    #: Below this duration the switch is not worth announcing.
+    SLOW_AFTER_MS = 180
+    #: A slow switch stays acknowledged at least this long, so it can be read.
+    MIN_VISIBLE_MS = 420
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self.spinner = Spinner(12, self)
+        layout.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.label = QLabel(tr("settings.theme.switching", default="正在切换…"), self)
+        self.label.setObjectName("settingsThemeSwitchLabel")
+        layout.addWidget(self.label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.stop)
+        self.hide()
+
+    def start(self) -> None:
+        self._hide_timer.stop()
+        self.spinner.start()
+        self.show()
+        # Paint now: the switch about to run blocks this thread, and a repaint
+        # queued behind it would only appear after everything has finished.
+        self.repaint()
+
+    def stop(self) -> None:
+        self._hide_timer.stop()
+        if not self.isVisible():
+            return
+        self.spinner.stop()
+        self.hide()
+
+    def stop_after(self, milliseconds: int) -> None:
+        if milliseconds <= 0:
+            self.stop()
+            return
+        self._hide_timer.start(int(milliseconds))
+
+
 class _ProbeHub(QObject):
     """Long-lived signal source for settings probes.
 
@@ -730,6 +785,15 @@ class SettingsDialog(QDialog):
         self._close_guard.setSingleShot(True)
         self._close_guard.timeout.connect(self._finish_close)
 
+        #: 外观 picks go through one deferred turn so the "正在切换…" badge can be
+        #: painted *before* the palette change blocks the GUI thread.
+        self._theme_switch_badge: _ThemeSwitchBadge | None = None
+        self._pending_theme_action: QAction | None = None
+        self._theme_switch_started = 0.0
+        self._theme_switch_timer = QTimer(self)
+        self._theme_switch_timer.setSingleShot(True)
+        self._theme_switch_timer.timeout.connect(self._apply_picked_theme)
+
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -850,7 +914,7 @@ class SettingsDialog(QDialog):
                 (
                     tr("settings.section.interface"),
                     [
-                        self._value_row(tr("settings.row.appearance"), self._combo(header.theme_group.actions())),
+                        self._value_row(tr("settings.row.appearance"), self._appearance_control()),
                         self._value_row(tr("settings.row.language"), self._combo(header.language_group.actions())),
                     ],
                 ),
@@ -1156,7 +1220,54 @@ class SettingsDialog(QDialog):
         action.toggled.connect(box.setChecked)
         return box
 
-    def _combo(self, actions) -> QComboBox:
+    def _appearance_control(self) -> QWidget:
+        """The 外观 combo plus the inline badge that acknowledges a slow switch."""
+
+        holder = QWidget(self)
+        layout = QHBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        self._theme_switch_badge = _ThemeSwitchBadge(holder)
+        layout.addWidget(self._theme_switch_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        combo = self._combo(
+            self._header.theme_group.actions(), on_user_pick=self._begin_theme_switch
+        )
+        layout.addWidget(combo, 0, Qt.AlignmentFlag.AlignVCenter)
+        return holder
+
+    def _begin_theme_switch(self, action: QAction) -> None:
+        """Acknowledge a real 外观 pick, then apply the theme on the next turn.
+
+        The palette change runs synchronously and blocks this thread; deferring it
+        by one turn is what lets the badge reach the screen before the window goes
+        quiet.
+        """
+
+        self._pending_theme_action = action
+        self._theme_switch_started = time.monotonic()
+        if self._theme_switch_badge is not None:
+            self._theme_switch_badge.start()
+        self._theme_switch_timer.start(16)
+
+    def _apply_picked_theme(self) -> None:
+        action = self._pending_theme_action
+        self._pending_theme_action = None
+        if action is not None:
+            action.trigger()
+
+        badge = self._theme_switch_badge
+        if badge is None:
+            return
+        elapsed = (time.monotonic() - self._theme_switch_started) * 1000.0
+        if elapsed < _ThemeSwitchBadge.SLOW_AFTER_MS:
+            # Fast enough that announcing it would only add noise.
+            badge.stop()
+            return
+        badge.stop_after(int(max(0.0, _ThemeSwitchBadge.MIN_VISIBLE_MS - elapsed)))
+
+    def _combo(self, actions, *, on_user_pick=None) -> QComboBox:
         actions = list(actions)
         combo = QComboBox(self)
         combo.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1165,7 +1276,18 @@ class SettingsDialog(QDialog):
             combo.addItem(_plain(action.text()))
         checked = next((i for i, action in enumerate(actions) if action.isChecked()), 0)
         combo.setCurrentIndex(checked)
-        combo.currentIndexChanged.connect(lambda index: actions[index].trigger())
+
+        def _picked(index: int) -> None:
+            # ``activated`` rather than ``currentIndexChanged``: the latter also
+            # fires for the ``setCurrentIndex`` above, which re-applied the theme
+            # (and re-wrote the settings file) every time the page was built.
+            action = actions[index]
+            if on_user_pick is not None:
+                on_user_pick(action)
+            else:
+                action.trigger()
+
+        combo.activated[int].connect(_picked)
         return combo
 
     def _index_state_value(self) -> _AsyncValue:
@@ -1758,6 +1880,7 @@ class SettingsDialog(QDialog):
             f"QLabel#settingsPageTitle {{ font-size: 20px; font-weight: 600; color: {text}; }}"
             f"QLabel#settingsRowLabel {{ font-size: 14px; color: {text}; }}"
             f"QLabel#settingsPathLabel {{ font-size: 13px; color: {muted}; }}"
+            f"QLabel#settingsThemeSwitchLabel {{ font-size: 12px; color: {muted}; }}"
             f"QLabel#settingsSectionLabel {{ font-size: 12px; font-weight: 600;"
             f"  color: {muted}; padding-left: 4px; padding-bottom: 2px; }}"
             "QScrollArea#settingsScroll { background: transparent; }"

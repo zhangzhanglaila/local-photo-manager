@@ -224,6 +224,11 @@ class ThemeManager(QObject):
             if not widget.testAttribute(Qt.WidgetAttribute.WA_SetPalette):
                 continue
             QCoreApplication.sendEvent(widget, event)
+            # A handler rebuilds the style sheet, but rebuilding it is not the same
+            # as repainting: the widget keeps the *old* pixels in its backing store
+            # until something else marks it dirty, which on screen looked like "the
+            # text never changed" until a later repaint (hover, a timer) landed.
+            widget.update()
 
     @staticmethod
     def _mix(first: QColor, second: QColor, ratio: float) -> QColor:

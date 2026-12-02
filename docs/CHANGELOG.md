@@ -13,6 +13,26 @@ into the photo folder.*
 
 ### Theme
 
+- **Picking 浅色 / 深色 now answers the click.** Recolouring the application is
+  synchronous on the GUI thread (~40 ms on an idle window, measured on the real
+  widget tree), so on a busy window the click looked ignored: the 外观选项 kept the
+  old colours and nothing moved until the palette change got its turn. The row now
+  shows a small "正在切换…" spinner next to the combo. It is painted *before* the
+  switch, which is deferred by one event-loop turn, so it is on screen while the
+  window is blocked; a switch that finishes quickly takes the badge down again and
+  never shows it for more than about two frames (measured: 39 ms click → applied →
+  hidden; with a deliberately blocking switch, visible for its whole 947 ms).
+  Programmatic index changes no longer fire the shared action either — that
+  re-applied the theme and rewrote the settings file every time the window opened.
+- **The landing page follows the theme.** `HomePage` was a fixed `#fbfaf8` sheet
+  with a brown wordmark, so a dark window opened on a bright cream page (the first
+  surface drawn at startup). It now derives the page, the wordmark and the tagline
+  from the palette: `#fbfaf8` in light, `#252527` with a warm `#d7b98c` wordmark in
+  dark. Regression test: `tests/ui/test_home_page_theme.py`.
+- A styled widget whose sheet is rebuilt now repaints immediately. Rebuilding the
+  sheet is not the same as repainting: the old pixels stayed in the backing store
+  until something else marked the widget dirty, which read as "点了没反应" for a
+  moment. The palette broadcast calls `update()` after the event.
 - **Theme switches now reach every styled widget, not just the windows.** This was
   the root cause behind "点了浅色背景还是黑的" and its mirror image in dark mode.
   `QApplication.setPalette` only delivers `PaletteChange` to top-level windows and

@@ -30,8 +30,8 @@ class _Mixer:
 
 
 class _Group:
-    def __init__(self) -> None:
-        self._actions = [QAction("Light"), QAction("Dark")]
+    def __init__(self, texts=("Light", "Dark")) -> None:
+        self._actions = [QAction(text) for text in texts]
 
     def actions(self):
         return self._actions
@@ -45,10 +45,10 @@ def _header() -> SimpleNamespace:
             "export_format_group",
             "language_group",
             "share_action_group",
-            "theme_group",
             "wheel_action_group",
         )
     }
+    groups["theme_group"] = _Group(("Follow system", "Light mode", "Dark mode"))
     actions = {
         name: QAction(name)
         for name in (
@@ -102,8 +102,56 @@ def test_theme_palette_helper_prefers_the_application_palette(qapp: QApplication
     assert _theme_palette().color(QPalette.ColorRole.Window).name() == "#f5f5f7"
 
 
-def test_theme_palette_helper_prefers_the_application_palette(qapp: QApplication) -> None:
-    from iPhoto.gui.ui.widgets.settings_dialog import _theme_palette
+def test_a_theme_pick_acknowledges_itself_and_defers_the_switch(
+    qapp: QApplication,
+) -> None:
+    """Picking 外观 must show that something happened, then do the switch.
+
+    The switch is synchronous on the GUI thread, so on a busy window the click used
+    to look ignored: the combo kept the old colours and nothing moved until the
+    palette change finally ran. The badge is painted first and the switch runs on
+    the next event-loop turn.
+    """
+
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QComboBox
+
+    from iPhoto.gui.ui.widgets import settings_dialog
 
     ThemeManager._apply_palette(_Mixer(), LIGHT_THEME)  # type: ignore[arg-type]
-    assert _theme_palette().color(QPalette.ColorRole.Window).name() == "#f5f5f7"
+
+    header = _header()
+    theme_actions = header.theme_group.actions()
+    for action, value in zip(theme_actions, ("system", "light", "dark")):
+        action.triggered.connect(lambda _checked=False, v=value: _APPLIED.append(v))
+
+    dialog = settings_dialog.SettingsDialog(header)
+    dialog.resize(600, 400)
+    dialog.show()
+    qapp.processEvents()
+
+    combo = next(
+        c
+        for c in dialog.findChildren(QComboBox)
+        if c.count() == len(theme_actions) and c.itemText(0) == theme_actions[0].text()
+    )
+    badge = dialog._theme_switch_badge
+    assert badge is not None and not badge.isVisible()
+
+    _APPLIED.clear()
+    combo.setCurrentIndex(2)
+    combo.activated[int].emit(2)
+
+    # The click is acknowledged at once, and nothing has switched yet.
+    assert badge.isVisible()
+    assert _APPLIED == []
+
+    QTest.qWait(120)
+    assert _APPLIED == ["dark"]
+    # Fast switch: the badge is gone again, so it never turns into noise.
+    assert not badge.isVisible()
+
+    dialog.close()
+
+
+_APPLIED: list[str] = []
