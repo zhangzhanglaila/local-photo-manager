@@ -86,6 +86,15 @@ into the photo folder.*
   app theme for `system`) before Qt exists, so a dark-mode user gets the dark
   card. DPI awareness is now detected properly, so the card is drawn crisply
   instead of being stretched by Windows.
+- The gold fill of the wordmark follows the progress again. Moving the repaint to
+  the footer alone left the wordmark frozen after the first frame, because its fill
+  depends on the percentage but it sits above the footer. A progress step now also
+  invalidates the thin strip the fill is about to advance over, so the filled
+  letters keep growing (measured 217 / 785 / 1490 / 2077 gold pixels at 10 / 30 /
+  55 / 80 %) while a stage change, which can touch any text, still redraws the
+  whole card. Verified again that the window matches the composed frame exactly:
+  the only differing pixels are the four rounded corners, which the window region
+  clips by design.
 - The card no longer blinks when the progress moves. Three things caused it: the
   window let Windows erase its background with the class brush before every
   paint, so the card was briefly replaced by a flat colour; every frame was drawn

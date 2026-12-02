@@ -369,6 +369,11 @@ class NativeSplash:
         self._class_brush = None
         self._font_cache = {}
         self._tick = 0
+        #: Wordmark box of the last painted frame (x, y, width, size) and the
+        #: progress it drew, used to invalidate only the strip the gold fill is
+        #: about to advance over.
+        self._brand_box: tuple[int, int, int, int] | None = None
+        self._painted_progress = 0.0
         #: Percent drawn by the card, and the value it steps towards. The
         #: slightly damped step keeps the number moving between coarse start-up
         #: milestones without creeping continuously.
@@ -758,6 +763,35 @@ class NativeSplash:
         rect = self._footer_rect()
         user32.InvalidateRect(hwnd, ctypes.byref(rect), False)
 
+    def _invalidate_progress(self, hwnd) -> None:
+        """Invalidate just the pixels a progress step changes.
+
+        That is the footer (line, dot, percentage) plus the strip of the wordmark
+        the gold fill is about to advance over. Invalidating the whole card for it
+        made the update flicker; invalidating only the footer left the gold fill of
+        the wordmark frozen, which is what made it look removed.
+        """
+
+        self._invalidate_footer(hwnd)
+        box = self._brand_box
+        if not box:
+            return
+        brand_x, brand_y, brand_width, brand_size = box
+        old = brand_width * max(0.0, min(100.0, self._painted_progress)) / 100.0
+        new = brand_width * max(0.0, min(100.0, self._progress)) / 100.0
+        left = brand_x + int(min(old, new)) - 2
+        right = brand_x + int(max(old, new)) + 2
+        if right <= left:
+            return
+        s = self._scale
+        strip = wintypes.RECT(
+            left,
+            brand_y - int(12 * s),
+            right,
+            brand_y + int(brand_size * 1.35),
+        )
+        user32.InvalidateRect(hwnd, ctypes.byref(strip), False)
+
     def _on_message(self, hwnd, msg, wparam, lparam):
         if msg == _WM_ERASEBKGND:
             # Every frame starts by blitting the pre-rendered card, which covers
@@ -770,7 +804,9 @@ class NativeSplash:
             self._paint(hwnd)
             return 0
         if msg == _WM_STATE:
-            self._invalidate_footer(hwnd)
+            # A stage change can touch any text, so redraw everything; this happens
+            # a handful of times per start-up, unlike the per-frame progress step.
+            user32.InvalidateRect(hwnd, None, False)
             return 0
         if msg == _WM_TIMER:
             # Step towards the last milestone between the coarse start-up stages,
@@ -785,7 +821,7 @@ class NativeSplash:
                     self._progress + max(0.4, (self._target - self._progress) * 0.24),
                 )
             if should_paint:
-                self._invalidate_footer(hwnd)
+                self._invalidate_progress(hwnd)
             return 0
         if msg == _WM_CLOSE:
             user32.KillTimer(hwnd, _TIMER_ID)
@@ -1004,6 +1040,9 @@ class NativeSplash:
 
             brand_x = (self._w - brand_width) // 2
             brand_y = int(120.7 * s)
+            # Remembered so a progress step can invalidate exactly the strip the
+            # gold fill is about to advance over (see ``_invalidate_progress``).
+            self._brand_box = (brand_x, brand_y, brand_width, brand_size)
             words(canvas, brand, brand_x, brand_y, brand_size, colours["brand"])
 
             filled = int(brand_width * min(100.0, max(0.0, self._progress)) / 100.0)
@@ -1043,6 +1082,9 @@ class NativeSplash:
 
             span = self._w - 2 * pad
             percent = min(100.0, max(0.0, self._progress))
+            #: The value this frame actually drew, so the next invalidation knows
+            #: how far the gold fill has to be repainted.
+            self._painted_progress = percent
             filled_width = int(span * percent / 100.0)
             if filled_width > 0:
                 self._fill_rect(
