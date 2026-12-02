@@ -303,8 +303,12 @@ class GalleryGridView(GalleryTimelineMixin, AssetGrid):
             flush()
 
 
-    @staticmethod
-    def changeEvent(self, event: QEvent) -> None:
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        # Not a staticmethod: Qt calls this with the event only, so the decorated
+        # version raised and the handler never ran. The viewport then kept the
+        # Base colour from the previous theme, which is why the rail strip beside
+        # the photos was painted with the *other* theme's background after a
+        # switch.
         if event.type() == QEvent.Type.PaletteChange:
             if not self._updating_style:
                 self._apply_scrollbar_style()

@@ -15,7 +15,7 @@ query, so painting and hit-testing stay O(number of spans).
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPaintEvent, QPalette, QPen
 from PySide6.QtWidgets import QWidget
 
 # Rail geometry. ``LABEL_RESERVE`` is the room labels need; the track sits at the
@@ -30,11 +30,34 @@ DOT_RADIUS = 7.0
 KNOB_CENTER_Y = 12.0
 MIN_LABEL_GAP = 17.0
 
-# Colours: deliberately quiet so the rail reads as chrome, not content.
+# Colours: deliberately quiet so the rail reads as chrome, not content. They are
+# derived per paint from the palette: the fixed greys below are the *light* theme's
+# values, and on a dark window they vanished (dark grey text and ticks on a dark
+# rail).
 TRACK_COLOR = QColor(60, 60, 67, 55)
 TICK_COLOR = QColor(60, 60, 67, 70)
 LABEL_COLOR = QColor(60, 60, 67, 150)
 LABEL_ACTIVE_COLOR = QColor("#007AFF")
+
+
+def rail_colors(palette: QPalette | None = None) -> tuple[QColor, QColor, QColor, QColor, QColor]:
+    """Return ``(track, tick, label, label_hover, active)`` for the current theme."""
+
+    if palette is None:
+        app = QGuiApplication.instance()
+        palette = app.palette() if app is not None else None
+    dark = palette is not None and palette.color(QPalette.ColorRole.Window).lightness() < 128
+    base = QColor(235, 235, 245) if dark else QColor(60, 60, 67)
+    active = (
+        QColor(palette.color(QPalette.ColorRole.Highlight)) if palette is not None else QColor(LABEL_ACTIVE_COLOR)
+    )
+
+    def faded(alpha: int) -> QColor:
+        colour = QColor(base)
+        colour.setAlpha(alpha)
+        return colour
+
+    return faded(55), faded(70), faded(170), faded(240), active
 
 
 class TimelineScrubber(QWidget):
@@ -338,13 +361,14 @@ class TimelineScrubber(QWidget):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
+        track_colour, tick_colour, label_colour, label_hover_colour, active_colour = rail_colors()
 
         track_x = float(self.width() - TRACK_RIGHT_INSET)
         track_top = float(KNOB_CENTER_Y) + 4.0
         bottom = float(self.height() - BOTTOM_INSET) + 4.0
 
         # Hairline track.
-        painter.setPen(QPen(TRACK_COLOR, 1.0))
+        painter.setPen(QPen(track_colour, 1.0))
         painter.drawLine(
             QRectF(track_x, track_top, 0, 0).topLeft(),
             QRectF(track_x, bottom, 0, 0).topLeft(),
@@ -365,7 +389,7 @@ class TimelineScrubber(QWidget):
             active = key == self._active_key
             hovered = key == self._hover_key
 
-            painter.setPen(QPen(LABEL_ACTIVE_COLOR if active else TICK_COLOR, 1.0))
+            painter.setPen(QPen(active_colour if active else tick_colour, 1.0))
             painter.drawLine(
                 QRectF(track_x - TICK_LENGTH, y, 0, 0).topLeft(),
                 QRectF(track_x, y, 0, 0).topLeft(),
@@ -379,9 +403,9 @@ class TimelineScrubber(QWidget):
             ):
                 continue
 
-            color = LABEL_ACTIVE_COLOR if active else LABEL_COLOR
+            color = active_colour if active else label_colour
             if hovered and not active:
-                color = QColor(60, 60, 67, 220)
+                color = label_hover_colour
             painter.setPen(color)
             label_rect = QRectF(0.0, y - 8.0, float(self.width() - LABEL_RIGHT_INSET), 16.0)
             label = self._labels[index] if index < len(self._labels) else str(key)

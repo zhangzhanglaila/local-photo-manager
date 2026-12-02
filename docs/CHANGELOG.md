@@ -13,6 +13,20 @@ into the photo folder.*
 
 ### Theme
 
+- The gallery strip beside the photos (where the timeline rail lives) kept the
+  *other* theme's colour after a switch: light window with a dark strip, dark
+  window with a light one. `GalleryGridView.changeEvent` was decorated
+  `@staticmethod` while taking `(self, event)`, so Qt's call raised and the handler
+  never ran; the viewport palette and the `QListView { background-color: ... }` rule
+  therefore stayed at the colour they had when the view was created. The handler is
+  a normal method again and the strip follows every palette change.
+- The timeline rail's own colours follow the theme too. Its track, ticks and year
+  labels were fixed light-theme greys (`60, 60, 67` at 55/70/150 alpha), which are
+  invisible on a dark window; `rail_colors()` now derives them from the palette
+  (light grey on dark, dark grey on light, accent for the active year) and the
+  labels sit one step stronger. Measured contrast against the window: light 1.91,
+  dark 4.38.
+
 - Switching to 浅色 while the settings window was open left it black. Its sheet is
   built from hex tokens chosen by an "is this dark?" test on `self.palette()`, and a
   styled window reports a colourless `Window` (the `background: transparent` rule
