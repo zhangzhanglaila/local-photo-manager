@@ -13,6 +13,7 @@ import time
 from PySide6.QtCore import QPoint, QTimer
 from PySide6.QtWidgets import QAbstractItemView
 
+from ....domain.models.query import RELEVANCE_ORDER
 from ....i18n import tr
 from ....utils.logging import diag
 from ..models.roles import Roles
@@ -59,6 +60,9 @@ class GalleryTimelineMixin:
         self._last_hover_row: int | None = None
         self._last_scrub_at: float = 0.0
         self._hover_anchor_y: int | None = None
+        # Width reserved for the rail in the viewport margin. Initialised so a
+        # view that starts on relevance-ranked results still reports zero.
+        self._timeline_reserved_width = 0
 
         # Main-thread stall probe (diag only): a 100 ms heartbeat whose *actual* interval
         # reveals how often the UI thread was blocked, and for how long after startup.
@@ -335,11 +339,40 @@ class GalleryTimelineMixin:
         badge.setGeometry(x, y, width, height)
         badge.raise_()
 
+    def _timeline_suppressed(self) -> bool:
+        """True for relevance-ranked results, where dates are not the order.
+
+        Search results are ordered by how well they match the query, so a rail
+        built from years/months would point at the wrong photos. The rail and its
+        date pill are removed entirely instead of showing a misleading axis.
+        """
+
+        model = self.model()
+        store = getattr(model, "store", None)
+        if store is None:
+            return False
+        query = getattr(store, "current_query", None)
+        if callable(query):
+            try:
+                query = query()
+            except (RuntimeError, TypeError):
+                return False
+        return getattr(query, "order_by", None) == RELEVANCE_ORDER
+
     def _refresh_timeline(self) -> None:
         """Rebuild the rail from the model's cached bucket/row mapping."""
 
         scrubber = getattr(self, "_timeline_scrubber", None)
         if scrubber is None:
+            return
+        if self._timeline_suppressed():
+            self._hide_date_badge()
+            badge_timer = getattr(self, "_date_badge_timer", None)
+            if badge_timer is not None:
+                badge_timer.stop()
+            scrubber.set_labelled_spans([], granularity="year")
+            self._apply_timeline_margins()
+            self._layout_timeline_overlays()
             return
         spans, granularity = self._timeline_spans()
         scrubber.set_labelled_spans(spans, granularity=granularity)
@@ -356,6 +389,9 @@ class GalleryTimelineMixin:
         days for a month-sized one — and the rail never disappears just because
         the album is narrow.
         """
+
+        if self._timeline_suppressed():
+            return [], "year"
 
         model = self.model()
         if model is None:
@@ -454,6 +490,10 @@ class GalleryTimelineMixin:
         Scrolling never shows the date pill: the pill belongs to hovering the rail,
         while the dot is what reports "where the photos currently are".
         """
+
+        if self._timeline_suppressed():
+            self._hide_date_badge()
+            return
 
         index = self.indexAt(QPoint(self.viewport().width() // 2, 2))
         if not index.isValid():

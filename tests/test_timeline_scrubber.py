@@ -8,6 +8,7 @@ these tests pin the data contract rather than pixel output.
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from PySide6.QtCore import QAbstractListModel, QEvent, QPoint, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
+from iPhoto.domain.models.query import RELEVANCE_ORDER, AssetQuery
 from iPhoto.gui.ui.models.roles import Roles
 from iPhoto.gui.ui.widgets.timeline_scrubber import TimelineScrubber
 from iPhoto.gui.viewmodels.gallery_collection_store import GalleryCollectionStore
@@ -142,6 +144,14 @@ def test_scrubber_paints_without_a_model(qapp: QApplication) -> None:
 class _GridModel(QAbstractListModel):
     """Minimal model exposing the timeline contract the grid consumes."""
 
+    def __init__(self, order_by: str | None = None) -> None:
+        super().__init__()
+        self.store = (
+            SimpleNamespace(current_query=lambda: AssetQuery(order_by=order_by))
+            if order_by is not None
+            else None
+        )
+
     def rowCount(self, parent=None) -> int:  # type: ignore[override]
         return 500
 
@@ -176,6 +186,35 @@ def test_grid_view_shows_the_year_rail(qapp: QApplication) -> None:
     assert scrubber.isVisible() is True
     # The rail lives outside the viewport in its own reserved channel.\r\n    assert scrubber.geometry().left() >= view.viewport().width()
     view.close()
+
+def test_relevance_search_results_hide_the_timeline(qapp: QApplication) -> None:
+    """Search results are ranked by match, so a date rail would point nowhere."""
+
+    from iPhoto.gui.ui.widgets.gallery_grid_view import GalleryGridView
+
+    view = GalleryGridView()
+    view.resize(900, 600)
+    view.setModel(_GridModel(RELEVANCE_ORDER))
+    view.show()
+    qapp.processEvents()
+    view._refresh_timeline()
+    qapp.processEvents()
+
+    scrubber = view._timeline_scrubber
+    assert scrubber.isVisible() is False
+    assert view._timeline_reserved_width == 0
+
+    # Scrolling must not bring the date pill back while the results are ranked.
+    view._on_visible_rows_for_timeline(0, 8)
+    assert view._date_badge.isVisible() is False
+
+    # Returning to a date-ordered view restores the rail.
+    view.model().store = SimpleNamespace(current_query=lambda: AssetQuery())
+    view._refresh_timeline()
+    qapp.processEvents()
+    assert scrubber.isVisible() is True
+    view.close()
+
 
 def test_rail_sizes_years_by_photo_count(qapp: QApplication) -> None:
     """A year holding thousands of photos must occupy more of the track."""
