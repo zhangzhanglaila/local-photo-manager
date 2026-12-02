@@ -12,7 +12,15 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFontMetrics,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -23,17 +31,97 @@ from PySide6.QtWidgets import (
     QLayout,
     QPushButton,
     QSizePolicy,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
 
 from ....i18n import tr
 from ..icon import load_icon
-from ..palette import css_colors
+from ..palette import (
+    SIDEBAR_ICON_TEXT_GAP,
+    SIDEBAR_ICON_SIZE,
+    SIDEBAR_INDENT_PER_LEVEL,
+    SIDEBAR_LEFT_PADDING,
+    css_colors,
+)
 
 _SIMILAR_THUMB_SIZE = 44
 _MAX_HISTORY = 9
 _MAX_SIMILAR = 8
+
+#: Per-item indent level in the scope picker (not a Qt role of its own).
+_SCOPE_DEPTH_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+
+
+class _ScopeItemDelegate(QStyledItemDelegate):
+    """Paint icon+label together so a child's icon follows its indent.
+
+    A stock combo box reserves one fixed icon column, which left every child
+    icon under its parent's icon no matter how deep the album was. This painter
+    indents the icon and the label as one unit, exactly like the sidebar tree.
+    """
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        depth = int(index.data(_SCOPE_DEPTH_ROLE) or 0)
+        text = opt.text
+        icon = opt.icon
+
+        # Let the style paint only the row background (selection/hover/focus).
+        opt.text = ""
+        opt.icon = QIcon()
+        opt.features = QStyleOptionViewItem.ViewItemFeature(0)
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+
+        painter.save()
+        rect = QRect(opt.rect)
+        rect.setLeft(
+            rect.left()
+            + SIDEBAR_LEFT_PADDING
+            + depth * SIDEBAR_INDENT_PER_LEVEL
+        )
+        rect.setRight(rect.right() - 8)
+        if not icon.isNull():
+            icon_rect = QRect(
+                rect.left(),
+                rect.center().y() - SIDEBAR_ICON_SIZE // 2,
+                SIDEBAR_ICON_SIZE,
+                SIDEBAR_ICON_SIZE,
+            )
+            icon.paint(painter, icon_rect)
+            rect.setLeft(icon_rect.right() + SIDEBAR_ICON_TEXT_GAP)
+
+        enabled = bool(opt.state & QStyle.StateFlag.State_Enabled)
+        if not enabled:
+            colour = opt.palette.color(
+                QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text
+            )
+        elif opt.state & QStyle.StateFlag.State_Selected:
+            colour = opt.palette.color(QPalette.ColorRole.HighlightedText)
+        else:
+            colour = opt.palette.color(QPalette.ColorRole.Text)
+
+        metrics = QFontMetrics(opt.font)
+        label = metrics.elidedText(
+            str(text), Qt.TextElideMode.ElideRight, max(0, rect.width())
+        )
+        painter.setPen(colour)
+        painter.setFont(opt.font)
+        painter.drawText(
+            rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            label,
+        )
+        painter.restore()
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802
+        hint = super().sizeHint(option, index)
+        return QSize(hint.width(), max(hint.height(), 28))
 
 
 class _FlowLayout(QLayout):
@@ -212,7 +300,7 @@ class SearchPopup(QFrame):
         self.setGraphicsEffect(shadow)
 
         self._scope = "all"
-        self._album_options: list[tuple[str, str, int]] = []
+        self._album_options: list[tuple[str | None, str, int]] = []
         self._current_album_path: str | None = None
         self._current_album_label: str | None = None
         self._similar: dict[str, QPixmap] = {}
@@ -241,7 +329,13 @@ class SearchPopup(QFrame):
         self._scope_combo.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
+        self._scope_combo.setIconSize(
+            QSize(SIDEBAR_ICON_SIZE, SIDEBAR_ICON_SIZE)
+        )
         self._scope_combo.currentIndexChanged.connect(self._on_scope_index_changed)
+        self._scope_combo.view().setItemDelegate(
+            _ScopeItemDelegate(self._scope_combo.view())
+        )
         scope_row.addWidget(self._scope_combo, 1)
         self._scope_row = scope_row
         outer.addLayout(scope_row)
@@ -400,7 +494,7 @@ class SearchPopup(QFrame):
 
     def set_album_options(
         self,
-        albums: Sequence[tuple[str, str, int]],
+        albums: Sequence[tuple[str | None, str, int]],
         current_path: str | None = None,
         current_label: str | None = None,
     ) -> None:
@@ -444,10 +538,12 @@ class SearchPopup(QFrame):
         combo.blockSignals(True)
         try:
             combo.clear()
-            all_icon = load_icon("photo.on.rectangle.svg", size=(16, 16))
+            icon_size = (SIDEBAR_ICON_SIZE, SIDEBAR_ICON_SIZE)
+            all_icon = load_icon("photo.on.rectangle.svg", size=icon_size)
             combo.addItem(all_icon, tr("search.popup.scope_all"), None)
+            combo.setItemData(0, 0, _SCOPE_DEPTH_ROLE)
 
-            folder_icon = load_icon("folder.svg", size=(16, 16))
+            folder_icon = load_icon("folder.svg", size=icon_size)
             if self._current_album_path:
                 name = self._current_album_label or Path(
                     self._current_album_path
@@ -457,8 +553,10 @@ class SearchPopup(QFrame):
                     tr("search.popup.scope_album_named", album=name),
                     self._current_album_path,
                 )
+                current_index = combo.count() - 1
+                combo.setItemData(current_index, 0, _SCOPE_DEPTH_ROLE)
                 combo.setItemData(
-                    combo.count() - 1,
+                    current_index,
                     self._current_album_path,
                     Qt.ItemDataRole.ToolTipRole,
                 )
@@ -466,11 +564,24 @@ class SearchPopup(QFrame):
             for path, title, depth in self._album_options:
                 if self._current_album_path and path == self._current_album_path:
                     continue
-                label = "   " * max(0, int(depth)) + str(title)
-                combo.addItem(folder_icon, label, path)
+                combo.addItem(folder_icon, str(title), path)
+                index = combo.count() - 1
+                combo.setItemData(index, max(0, int(depth)), _SCOPE_DEPTH_ROLE)
                 combo.setItemData(
-                    combo.count() - 1, path, Qt.ItemDataRole.ToolTipRole
+                    index,
+                    path if path is not None else str(title),
+                    Qt.ItemDataRole.ToolTipRole,
                 )
+                if path is None:
+                    # A library root is represented by the tree's children below
+                    # it; the row itself is a group header, not a search scope.
+                    model = combo.model()
+                    item = model.item(index) if hasattr(model, "item") else None
+                    if item is not None:
+                        item.setEnabled(False)
+                        font = item.font()
+                        font.setBold(True)
+                        item.setFont(font)
 
             index = combo.findData(selected) if selected else 0
             combo.setCurrentIndex(index if index >= 0 else 0)

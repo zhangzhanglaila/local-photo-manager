@@ -322,8 +322,9 @@ def test_album_scope_options_walk_the_library_tree() -> None:
     options = SearchCoordinator.album_scope_options(coordinator)
 
     assert options == [
-        ("Trip", "Trip", 0),
-        ("Trip/Sub", "Sub", 1),
+        (None, "Library", 0),
+        ("Trip", "Trip", 1),
+        ("Trip/Sub", "Sub", 2),
         (extra_root.resolve().as_posix(), "Extra", 0),
     ]
 

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton
 
 from iPhoto.gui.coordinators.search_coordinator import SearchCoordinator
 from iPhoto.gui.ui.widgets.main_header import MainHeaderWidget
+from iPhoto.gui.ui.widgets.search_popup import _SCOPE_DEPTH_ROLE
 
 
 @pytest.fixture()
@@ -211,4 +212,6 @@ def test_prepare_search_popup_lists_library_albums(
     popup = header._search_popup
     assert popup is not None
     combo = popup._scope_combo
-    assert combo.findData("Trip") >= 0
+    trip_index = combo.findData("Trip")
+    assert trip_index >= 0
+    assert combo.itemData(trip_index, _SCOPE_DEPTH_ROLE) == 1

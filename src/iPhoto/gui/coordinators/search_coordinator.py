@@ -191,8 +191,12 @@ class SearchCoordinator(QObject):
         except ValueError:
             return resolved.as_posix()
 
-    def album_scope_options(self) -> list[tuple[str, str, int]]:
-        """Return ``(path, title, depth)`` for every album in the library tree."""
+    def album_scope_options(self) -> list[tuple[str | None, str, int]]:
+        """Return ``(path, title, depth)`` for every album in the library tree.
+
+        ``path`` is ``None`` for a library root that only groups its children in
+        the sidebar; it is rendered as a non-selectable group row.
+        """
 
         library = self._context.library
         list_albums = getattr(library, "list_albums", None)
@@ -200,15 +204,19 @@ class SearchCoordinator(QObject):
         if not callable(list_albums) or not callable(list_children):
             return []
 
-        options: list[tuple[str, str, int]] = []
+        options: list[tuple[str | None, str, int]] = []
         seen: set[str] = set()
 
         def walk(node, depth: int) -> None:
             path = self._album_scope_path(getattr(node, "path", None))
             if path is None:
-                # The main root itself: show its albums at this depth.
+                # The root of the primary library is the group row that owns the
+                # date albums, exactly as it does in the sidebar tree. It is not
+                # itself a scope: "全部照片" already covers the whole library.
+                title = str(getattr(node, "title", "") or "")
+                options.append((None, title, depth))
                 for child in list_children(node):
-                    walk(child, depth)
+                    walk(child, depth + 1)
                 return
             if path in seen:
                 return

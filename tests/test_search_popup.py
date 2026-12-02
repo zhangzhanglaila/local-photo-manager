@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
-from iPhoto.gui.ui.widgets.search_popup import SearchPopup
+from iPhoto.gui.ui.widgets.search_popup import _SCOPE_DEPTH_ROLE, SearchPopup
 
 
 @pytest.fixture(scope="module")
@@ -74,8 +74,9 @@ def test_scope_picker_lists_every_album(qapp: QApplication) -> None:
 
     popup.set_album_options(
         [
-            ("202406_a", "202406_a", 0),
-            ("202406_a/iphone", "iphone", 1),
+            (None, "APPLE", 0),
+            ("202406_a", "202406_a", 1),
+            ("202406_a/iphone", "iphone", 2),
         ],
         current_path="202406_a",
         current_label="202406_a",
@@ -85,10 +86,16 @@ def test_scope_picker_lists_every_album(qapp: QApplication) -> None:
     labels = [combo.itemText(index) for index in range(combo.count())]
     assert any("全部照片" in text for text in labels)
     assert any("当前相册" in text for text in labels)
-    assert any("iphone" in text for text in labels)
+    assert "APPLE" in labels
+    assert "iphone" in labels, "indentation comes from the delegate, not spaces"
+
+    group_index = labels.index("APPLE")
+    assert combo.model().item(group_index).isEnabled() is False
+    assert combo.itemData(group_index, _SCOPE_DEPTH_ROLE) == 0
 
     album_index = combo.findData("202406_a/iphone")
     assert album_index >= 0
+    assert combo.itemData(album_index, _SCOPE_DEPTH_ROLE) == 2
     combo.setCurrentIndex(album_index)
 
     assert popup.current_scope() == "album"
