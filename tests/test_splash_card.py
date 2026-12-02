@@ -67,3 +67,42 @@ def test_blend_mixes_two_colours() -> None:
     assert native_splash.NativeSplash._blend(start, end, 1.0) == end
     middle = native_splash.NativeSplash._blend(start, end, 0.5)
     assert middle == 0x7F7F7F
+
+
+def test_ambient_glow_breathes_over_nine_seconds(qapp) -> None:
+    """The halo follows the reference card's nine-second swell."""
+
+    splash = native_splash.NativeSplash()
+    splash._started_at = 100.0
+
+    floor = native_splash.BREATH_FLOOR
+    assert splash._breath_value(100.0) == pytest.approx(floor)
+    assert splash._breath_value(100.0 + native_splash.BREATH_PERIOD_S / 2) == pytest.approx(1.0)
+    assert splash._breath_value(100.0 + native_splash.BREATH_PERIOD_S) == pytest.approx(floor)
+
+    # It has to stay a swell of the same glow, never negative or brighter than 1.
+    samples = [splash._breath_value(100.0 + step * 0.37) for step in range(60)]
+    assert min(samples) >= floor - 1e-6
+    assert max(samples) <= 1.0 + 1e-6
+    assert max(samples) - min(samples) > 0.5, "the breath has to be visible"
+
+
+def test_waiting_shine_only_appears_after_a_stall(qapp) -> None:
+    """Half a second without movement turns the line's highlight on."""
+
+    splash = native_splash.NativeSplash()
+    now = 500.0
+    splash.set_progress(30)
+    splash._last_progress_at = now
+    splash._progress = 30.0
+
+    assert splash._stalled(now + 0.1) is False
+    assert splash._stalled(now + native_splash.STALL_AFTER_S + 0.05) is True
+
+    # A new stage resets the clock, and a finished line never shines.
+    before = splash._last_progress_at
+    splash.set_progress(45)
+    assert splash._last_progress_at >= before
+    assert splash._stalled(splash._last_progress_at + 0.1) is False
+    splash._progress = 100.0
+    assert splash._stalled(splash._last_progress_at + 10.0) is False

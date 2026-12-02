@@ -163,6 +163,25 @@ into the photo folder.*
   letter-fill wordmark and a muted all-caps status line over the localised one.
   Both implementations were rebuilt: the Win32 card (painted before Qt loads)
   and the Qt fallback.
+- Three details of that reference were still missing from the Win32 card, and they
+  are the ones that make it feel crafted rather than drawn:
+  - **The ambient halo breathes.** The reference fades its glow on a nine-second
+    cycle; ours was painted once and never moved. The gradient and border now live
+    in their own layer and the glow is alpha-blended on top of a copy of it, so the
+    halo swells between 45 % and 100 % of its strength without rebuilding the card.
+    Measured on the window: a point inside the halo moves `#F3F0EB` ↔ `#F6F4F2`.
+  - **The percentage carries the gold ramp.** The digits run champagne → bronze
+    (`#C3AA87` → `#7C6340`) while the `%` stays flat grey, as in the reference; a
+    flat gold number was the most obvious footer difference left. GDI cannot fill
+    glyphs with a gradient, so the string is rendered into a 32-bit section as a
+    white mask and blended in one pass (measured top row `#BEA888`, bottom
+    `#AF9A7C`).
+  - **Waiting shows.** After half a second without a new stage the finished part of
+    the hairline carries a gold glint that travels along it (two-stop ramps either
+    side of the highlight, clipped to the fill, two-second cycle — the peak moved
+    74 → 176 px over 1.25 s in the measurement). A finished line never shines.
+  The hairline is also exactly two CSS pixels now (it was 2.67), and the light
+  theme's border is the reference's `#EAE2D3`.
 - Progress is real rather than a sweeping animation: `gui/main.py` reports
   milestones to the splash (`正在初始化组件…`, `正在打开照片库…`, `正在加载照片…`),
   the Win32 card eases the number towards each milestone between stages, and the

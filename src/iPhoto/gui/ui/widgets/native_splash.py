@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import threading
 import time
@@ -53,21 +54,37 @@ _TRANSPARENT = 1
 _TIMER_ID = 1
 _TIMER_MS = 33
 #: GRADIENT_FILL_RECT_V is 1; 0 is the horizontal mode.
+_GRADIENT_FILL_RECT_H = 0
 _GRADIENT_FILL_RECT_V = 1
 
 WIDTH = 640
 HEIGHT = 380
 CORNER_RADIUS = 18
 
+#: The reference card lets its ambient glow breathe for nine seconds, fading the
+#: halo between 15 % and 30 % of its tint. The halo here is stronger than that
+#: (14 % at the centre), so the breath is a gentle swell of the same glow rather
+#: than a fade to nothing: the card keeps its warmth and still moves.
+BREATH_PERIOD_S = 9.0
+BREATH_FLOOR = 0.45
+
+#: Hairline track height in CSS pixels, as in the reference ("2px").
+TRACK_HEIGHT = 2.0
+#: Width of the highlight that sweeps along the finished part of the line while
+#: start-up is stuck, plus how long a stall has to last before it appears.
+SHINE_WIDTH = 46.0
+STALL_AFTER_S = 0.5
+
 LIGHT = {
     "card_top": 0xFAFBFD,
     "card_bottom": 0xF4F2EC,
-    "border": 0xE3E0D6,
+    "border": 0xEAE2D3,
     "desc": 0x8E8A84,
     "brand": 0xD6D3D1,
     "track": 0xE7E5E4,
     "gold": 0xA88C64,
     "gold_light": 0xC3AA87,
+    "gold_dark": 0x7C6340,
 }
 
 DARK = {
@@ -79,6 +96,7 @@ DARK = {
     "track": 0x2D2924,
     "gold": 0xCCA87A,
     "gold_light": 0xE5D2B8,
+    "gold_dark": 0x997750,
 }
 
 #: Chinese statuses reported by ``gui/main.py`` mapped to the English caps line
@@ -284,6 +302,26 @@ gdi32.GetTextExtentPoint32W.argtypes = [
 ]
 gdi32.SetTextColor.argtypes = [wintypes.HDC, wintypes.COLORREF]
 gdi32.SetBkMode.argtypes = [wintypes.HDC, ctypes.c_int]
+# Untyped handlers marshal the 64-bit HDC into a 32-bit int and raise
+# ``OverflowError: int too long to convert`` on the first call, which is what made
+# the gradient percent silently abort the whole paint.
+gdi32.PatBlt.argtypes = [
+    wintypes.HDC,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    wintypes.DWORD,
+]
+gdi32.GetDIBits.argtypes = [
+    wintypes.HDC,
+    wintypes.HBITMAP,
+    wintypes.UINT,
+    wintypes.UINT,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    wintypes.UINT,
+]
 user32.DrawTextW.argtypes = [
     wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.RECT), wintypes.UINT,
 ]
@@ -375,6 +413,22 @@ class NativeSplash:
         self._backbuffer = None
         self._framedc = None
         self._framebuffer = None
+        #: Static gradient + border layer. The glow is blended on top of a copy of
+        #: it, so the halo can breathe without re-painting the card.
+        self._gradientdc = None
+        self._gradientbuffer = None
+        #: Radial glow texture (per-pixel alpha) and the DC that holds it.
+        self._glow_bitmap = None
+        self._glow_memdc = None
+        self._glow_rect: tuple[int, int, int, int] | None = None
+        self._glow_tex: tuple[int, int] = (0, 0)
+        #: Glow intensity of the composed background, and of the last frame drawn.
+        self._breath = 1.0
+        self._breath_applied = -1.0
+        self._started_at = 0.0
+        #: When the progress last moved, so a stall can show the travelling shine.
+        self._last_progress_at = 0.0
+        self._shine_phase = 0.0
         self._class_brush = None
         self._cursor = None
         self._font_cache = {}
@@ -434,6 +488,9 @@ class NativeSplash:
             return
         if self._target < self._progress:
             self._progress = self._target
+        # A jump *is* movement: restart the stall clock so the waiting shine does
+        # not appear on the very frame a new stage lands.
+        self._last_progress_at = time.monotonic()
         if text:
             self._status = text
         self._kick()
@@ -615,30 +672,72 @@ class NativeSplash:
                 self._framebuffer = None
             colours = self._colors
             s = self._scale
+            if not self._started_at:
+                self._started_at = time.monotonic()
+                self._last_progress_at = self._started_at
 
-            self._vertical_gradient(
-                self._memdc, colours["card_top"], colours["card_bottom"], (0, 0, self._w, self._h)
-            )
+            # Gradient + border live in their own layer: every breath step copies
+            # this and blends the glow on top, so the card never has to be built
+            # from scratch twice a second.
+            self._gradientdc = gdi32.CreateCompatibleDC(screen)
+            self._gradientbuffer = gdi32.CreateCompatibleBitmap(screen, self._w, self._h)
+            if self._gradientdc and self._gradientbuffer:
+                gdi32.SelectObject(self._gradientdc, self._gradientbuffer)
+                self._vertical_gradient(
+                    self._gradientdc,
+                    colours["card_top"],
+                    colours["card_bottom"],
+                    (0, 0, self._w, self._h),
+                )
+
+                pen = gdi32.CreatePen(0, max(1, int(s)), self._rgb(colours["border"]))
+                previous_pen = gdi32.SelectObject(self._gradientdc, pen)
+                previous_brush = gdi32.SelectObject(self._gradientdc, gdi32.GetStockObject(5))
+                gdi32.RoundRect(
+                    self._gradientdc,
+                    1,
+                    1,
+                    self._w - 1,
+                    self._h - 1,
+                    int(CORNER_RADIUS * s) * 2,
+                    int(CORNER_RADIUS * s) * 2,
+                )
+                gdi32.SelectObject(self._gradientdc, previous_brush)
+                gdi32.SelectObject(self._gradientdc, previous_pen)
+                gdi32.DeleteObject(pen)
+            else:
+                self._gradientdc = None
+                self._gradientbuffer = None
+                # No separate layer: paint the card straight into the back buffer so
+                # a failed allocation costs the breathing halo, not the whole card.
+                self._vertical_gradient(
+                    self._memdc,
+                    colours["card_top"],
+                    colours["card_bottom"],
+                    (0, 0, self._w, self._h),
+                )
+                pen = gdi32.CreatePen(0, max(1, int(s)), self._rgb(colours["border"]))
+                previous_pen = gdi32.SelectObject(self._memdc, pen)
+                previous_brush = gdi32.SelectObject(self._memdc, gdi32.GetStockObject(5))
+                gdi32.RoundRect(
+                    self._memdc,
+                    1,
+                    1,
+                    self._w - 1,
+                    self._h - 1,
+                    int(CORNER_RADIUS * s) * 2,
+                    int(CORNER_RADIUS * s) * 2,
+                )
+                gdi32.SelectObject(self._memdc, previous_brush)
+                gdi32.SelectObject(self._memdc, previous_pen)
+                gdi32.DeleteObject(pen)
+                self._ensure_glow(self._memdc, colours)
+                self._blend_glow(self._memdc, self._breath)
 
             # Soft ambient glow behind the wordmark, the same radial alpha ramp
-            # the Qt card paints.
-            self._paint_glow(self._memdc, colours)
-
-            pen = gdi32.CreatePen(0, max(1, int(s)), self._rgb(colours["border"]))
-            previous_pen = gdi32.SelectObject(self._memdc, pen)
-            previous_brush = gdi32.SelectObject(self._memdc, gdi32.GetStockObject(5))
-            gdi32.RoundRect(
-                self._memdc,
-                1,
-                1,
-                self._w - 1,
-                self._h - 1,
-                int(CORNER_RADIUS * s) * 2,
-                int(CORNER_RADIUS * s) * 2,
-            )
-            gdi32.SelectObject(self._memdc, previous_brush)
-            gdi32.SelectObject(self._memdc, previous_pen)
-            gdi32.DeleteObject(pen)
+            # the Qt card paints, baked once and faded per frame.
+            self._ensure_glow(self._memdc, colours)
+            self._compose_background(self._breath)
             # The back buffer must stay selected in ``_memdc``: ``_paint`` blits
             # from this DC on every frame. Restoring the previous bitmap left the
             # DC holding a 1x1 placeholder, so the per-frame BitBlt copied nothing
@@ -648,19 +747,19 @@ class NativeSplash:
         finally:
             user32.ReleaseDC(self._hwnd, screen)
 
-    def _paint_glow(self, hdc, colours) -> None:
-        """Paint the soft radial glow behind the wordmark.
+    def _compose_background(self, breath: float) -> None:
+        """Rebuild the static card layer with the glow at *breath* intensity."""
 
-        The Qt card draws it as a ``QRadialGradient``: a *circular* ramp from
-        ``gold_light`` at 14 % alpha to transparent, clipped to an ellipse twice
-        as wide as it is tall. The previous version painted 26 concentric opaque
-        ellipses (the outermost one in the card colour, so it wiped the gradient),
-        and the one after that scaled a square ramp to the ellipse, which made the
-        falloff 1.6x too steep vertically and left the card 3 levels too bright at
-        the top edge. The ramp is computed here in device pixels, so the card
-        matches the Qt one above and below the wordmark as well.
-        """
+        if not (self._memdc and self._gradientdc):
+            return
+        gdi32.BitBlt(self._memdc, 0, 0, self._w, self._h, self._gradientdc, 0, 0, 0x00CC0020)
+        self._blend_glow(self._memdc, breath)
+        self._breath_applied = breath
 
+    def _ensure_glow(self, hdc, colours) -> None:
+        """Bake the radial glow texture (per-pixel alpha) once."""
+        if self._glow_bitmap:
+            return
         if msimg32 is None:  # pragma: no cover - defensive
             return
         radius_x = max(1, int(self._w * 0.46))
@@ -687,46 +786,47 @@ class NativeSplash:
         bitmap = gdi32.CreateDIBSection(hdc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
         if not bitmap or not bits:
             return
-        try:
-            tint = colours["gold_light"]
-            red = (tint >> 16) & 0xFF
-            green = (tint >> 8) & 0xFF
-            blue = tint & 0xFF
-            buffer = (ctypes.c_ubyte * (tex_w * tex_h * 4)).from_address(bits.value)
-            for row in range(tex_h):
-                dy = ((row + 0.5) * step - radius_y)
-                if abs(dy) >= radius_y:
+        tint = colours["gold_light"]
+        red = (tint >> 16) & 0xFF
+        green = (tint >> 8) & 0xFF
+        blue = tint & 0xFF
+        buffer = (ctypes.c_ubyte * (tex_w * tex_h * 4)).from_address(bits.value)
+        for row in range(tex_h):
+            dy = ((row + 0.5) * step - radius_y)
+            if abs(dy) >= radius_y:
+                continue
+            for column in range(tex_w):
+                dx = (column + 0.5) * step - radius_x
+                if (dx / radius_x) ** 2 + (dy / radius_y) ** 2 > 1.0:
                     continue
-                for column in range(tex_w):
-                    dx = (column + 0.5) * step - radius_x
-                    if (dx / radius_x) ** 2 + (dy / radius_y) ** 2 > 1.0:
-                        continue
-                    alpha = 0.14 * max(0.0, 1.0 - (dx * dx + dy * dy) ** 0.5 / radius_x)
-                    index = (row * tex_w + column) * 4
-                    buffer[index] = int(blue * alpha)  # premultiplied BGRA
-                    buffer[index + 1] = int(green * alpha)
-                    buffer[index + 2] = int(red * alpha)
-                    buffer[index + 3] = int(alpha * 255)
-            memdc = gdi32.CreateCompatibleDC(hdc)
-            previous = gdi32.SelectObject(memdc, bitmap)
-            blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER with per-pixel alpha
-            msimg32.AlphaBlend(
-                hdc,
-                centre_x - radius_x,
-                centre_y - radius_y,
-                radius_x * 2,
-                radius_y * 2,
-                memdc,
-                0,
-                0,
-                tex_w,
-                tex_h,
-                blend,
-            )
-            gdi32.SelectObject(memdc, previous)
-            gdi32.DeleteDC(memdc)
-        finally:
+                alpha = 0.14 * max(0.0, 1.0 - (dx * dx + dy * dy) ** 0.5 / radius_x)
+                index = (row * tex_w + column) * 4
+                buffer[index] = int(blue * alpha)  # premultiplied BGRA
+                buffer[index + 1] = int(green * alpha)
+                buffer[index + 2] = int(red * alpha)
+                buffer[index + 3] = int(alpha * 255)
+        memdc = gdi32.CreateCompatibleDC(hdc)
+        if not memdc:
             gdi32.DeleteObject(bitmap)
+            return
+        gdi32.SelectObject(memdc, bitmap)
+        self._glow_bitmap = bitmap
+        self._glow_memdc = memdc
+        self._glow_rect = (centre_x - radius_x, centre_y - radius_y, radius_x * 2, radius_y * 2)
+        self._glow_tex = (tex_w, tex_h)
+
+    def _blend_glow(self, hdc, breath: float) -> None:
+        """Alpha-blend the glow texture at *breath* (0..1) of its baked strength."""
+
+        if not self._glow_bitmap or not self._glow_rect or msimg32 is None:
+            return
+        constant = max(0, min(255, int(round(breath * 255))))
+        blend = _BLENDFUNCTION(0, 0, constant, 1)  # AC_SRC_OVER, per-pixel alpha
+        x, y, width, height = self._glow_rect
+        tex_w, tex_h = self._glow_tex
+        msimg32.AlphaBlend(
+            hdc, x, y, width, height, self._glow_memdc, 0, 0, tex_w, tex_h, blend
+        )
 
     @staticmethod
     def _blend(first: int, second: int, ratio: float) -> int:
@@ -760,9 +860,83 @@ class NativeSplash:
         if getattr(self, "_framebuffer", None):
             gdi32.DeleteObject(self._framebuffer)
             self._framebuffer = None
+        # The gradient layer and the glow texture have to go after the DCs that
+        # hold them, for the same reason as the back buffer above.
+        if getattr(self, "_gradientdc", None):
+            gdi32.DeleteDC(self._gradientdc)
+            self._gradientdc = None
+        if getattr(self, "_gradientbuffer", None):
+            gdi32.DeleteObject(self._gradientbuffer)
+            self._gradientbuffer = None
+        if getattr(self, "_glow_memdc", None):
+            gdi32.DeleteDC(self._glow_memdc)
+            self._glow_memdc = None
+        if getattr(self, "_glow_bitmap", None):
+            gdi32.DeleteObject(self._glow_bitmap)
+            self._glow_bitmap = None
         if getattr(self, "_class_brush", None):
             gdi32.DeleteObject(self._class_brush)
             self._class_brush = None
+
+    def _draw_shine(self, hdc, left: int, filled_width: int, y: int, height: int, colours) -> None:
+        """Sweep a soft gold glint along the finished part of the hairline.
+
+        The band is a three-stop horizontal gradient (gold, light, gold) that runs
+        past both ends of the clip, so only its middle is visible and the highlight
+        has no hard edges of its own.
+        """
+
+        width = max(12, int(SHINE_WIDTH * self._scale))
+        centre = left + int(self._shine_phase * filled_width)
+        start = centre - width // 2
+        end = centre + width // 2
+        if end <= left or start >= left + filled_width:
+            return
+        saved_state = gdi32.SaveDC(hdc)
+        try:
+            gdi32.IntersectClipRect(hdc, left, y - 2, left + filled_width, y + height + 2)
+            # Two single-rect ramps instead of one mesh: ``GradientFill`` with
+            # several rects rendered a flat band, while this pair produces a clean
+            # gold -> light -> gold ramp (measured 168,140,100 at both ends and
+            # 195,170,135 in the middle).
+            for start, end, colour_from, colour_to in (
+                (start, centre, colours["gold"], colours["gold_light"]),
+                (centre, end, colours["gold_light"], colours["gold"]),
+            ):
+                verts = (_TRIVERTEX * 2)()
+                for slot, (x_edge, colour) in enumerate(((start, colour_from), (end, colour_to))):
+                    verts[slot].x = x_edge
+                    verts[slot].y = y if slot == 0 else y + height
+                    verts[slot].Red = ((colour >> 16) & 0xFF) * 257
+                    verts[slot].Green = ((colour >> 8) & 0xFF) * 257
+                    verts[slot].Blue = (colour & 0xFF) * 257
+                    verts[slot].Alpha = 0
+                gradient = (_GRADIENT_RECT * 1)()
+                gradient[0].UpperLeft = 0
+                gradient[0].LowerRight = 1
+                msimg32.GradientFill(hdc, verts, 2, gradient, 1, _GRADIENT_FILL_RECT_H)
+        finally:
+            gdi32.RestoreDC(hdc, saved_state)
+
+    def _breath_value(self, now: float) -> float:
+        """Glow intensity for the current breath: 1.0 at the top of the swell.
+
+        Matches the reference card's nine-second ambient cycle, which fades its
+        halo between 15 % and 30 % of the tint. This halo is baked stronger, so the
+        breath is a swell of the same glow rather than a fade to nothing.
+        """
+
+        phase = ((now - self._started_at) % BREATH_PERIOD_S) / BREATH_PERIOD_S
+        wave = 0.5 - 0.5 * math.cos(2.0 * math.pi * phase)
+        return BREATH_FLOOR + (1.0 - BREATH_FLOOR) * wave
+
+    def _stalled(self, now: float) -> bool:
+        """True while start-up has not moved the line for over half a second."""
+
+        return (
+            self._progress < 100.0
+            and now - self._last_progress_at > STALL_AFTER_S
+        )
 
     def _footer_rect(self) -> wintypes.RECT:
         """Region the progress line, its dot and the percentage live in.
@@ -840,14 +1014,33 @@ class NativeSplash:
             # visible steps rather than a continuous creep, and halving the paint
             # rate keeps the cost down while the main thread is still importing.
             self._tick += 1
+            now = time.monotonic()
+            breath = self._breath_value(now)
+            if abs(breath - self._breath_applied) >= 0.02:
+                # Recompose the glow layer and redraw the card: the ambient halo
+                # breathing is what keeps the card from looking like a static
+                # bitmap while a slow stage runs.
+                self._compose_background(breath)
+                user32.InvalidateRect(hwnd, None, False)
             should_paint = self._tick % 2 == 0
             if self._progress < self._target and should_paint:
+                before = self._progress
                 self._progress = min(
                     self._target,
                     self._progress + max(0.4, (self._target - self._progress) * 0.24),
                 )
+                if self._progress > before:
+                    self._last_progress_at = now
             if should_paint:
-                self._invalidate_progress(hwnd)
+                if self._stalled(now):
+                    # Nothing is moving, so the finished part of the line carries a
+                    # travelling highlight instead - the reference's "waiting" state.
+                    self._shine_phase = (
+                        (now - self._last_progress_at - STALL_AFTER_S) / 2.0
+                    ) % 1.0
+                    self._invalidate_footer(hwnd)
+                else:
+                    self._invalidate_progress(hwnd)
             return 0
         if msg == _WM_CLOSE:
             user32.KillTimer(hwnd, _TIMER_ID)
@@ -973,6 +1166,100 @@ class NativeSplash:
             user32.DrawTextW(hdc, text, -1, ctypes.byref(rect), flags)
         finally:
             gdi32.SelectObject(hdc, old)
+
+    def _draw_gradient_text(
+        self,
+        hdc,
+        text: str,
+        x: int,
+        y: int,
+        size: int,
+        top: int,
+        middle: int,
+        bottom: int,
+        *,
+        weight: int = 300,
+    ) -> None:
+        """Draw *text* filled with a vertical three-stop gradient.
+
+        The reference card clips a ``linear-gradient`` to the percentage digits, so
+        they run from champagne at the top to bronze at the bottom while the label
+        beside them stays flat grey. GDI cannot fill glyphs with a gradient, so the
+        string is rendered once into a small 32-bit section as a white mask; each
+        mask pixel's brightness becomes the alpha of an already pre-multiplied
+        gradient colour, and the whole block is alpha-blended in one call. The
+        digits are ~20 px wide, so the Python loop is a few hundred pixels.
+        """
+
+        if msimg32 is None:  # pragma: no cover - defensive
+            self._draw_text(hdc, text, x, y, size, middle, weight=weight)
+            return
+        _, old = self._font(hdc, size, 0xFFFFFF, weight=weight)
+        width = self._measure(hdc, text) + 2
+        gdi32.SelectObject(hdc, old)
+        height = max(1, int(size * 1.6)) + 2
+        if width < 2 or height < 2:
+            return
+
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = width
+        bmi.bmiHeader.biHeight = -height
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = 0  # BI_RGB
+        bits = ctypes.c_void_p()
+        bitmap = gdi32.CreateDIBSection(hdc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not bitmap or not bits:
+            self._draw_text(hdc, text, x, y, size, middle, weight=weight)
+            return
+        memdc = gdi32.CreateCompatibleDC(hdc)
+        try:
+            previous = gdi32.SelectObject(memdc, bitmap)
+            # White glyphs on black: the mask's brightness is the glyph coverage.
+            gdi32.PatBlt(memdc, 0, 0, width, height, 0x00000042)  # BLACKNESS
+            gdi32.SetBkMode(memdc, _TRANSPARENT)
+            mask_font, mask_old = self._font(memdc, size, 0xFFFFFF, weight=weight)
+            rect = wintypes.RECT(0, 0, width, height)
+            user32.DrawTextW(
+                memdc,
+                text,
+                -1,
+                ctypes.byref(rect),
+                _DT_LEFT | _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX,
+            )
+            gdi32.SelectObject(memdc, mask_old)
+
+            buffer = (ctypes.c_ubyte * (width * height * 4)).from_address(bits.value)
+            # Gradient per row, so a row's colour only has to be computed once.
+            for row in range(height):
+                ratio = row / max(1, height - 1)
+                if ratio < 0.5:
+                    colour = self._blend(top, middle, ratio * 2.0)
+                else:
+                    colour = self._blend(middle, bottom, (ratio - 0.5) * 2.0)
+                red = (colour >> 16) & 0xFF
+                green = (colour >> 8) & 0xFF
+                blue = colour & 0xFF
+                offset = row * width * 4
+                for column in range(width):
+                    index = offset + column * 4
+                    alpha = buffer[index]
+                    if not alpha:
+                        continue
+                    buffer[index] = (blue * alpha) // 255
+                    buffer[index + 1] = (green * alpha) // 255
+                    buffer[index + 2] = (red * alpha) // 255
+                    buffer[index + 3] = alpha
+
+            blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, per-pixel alpha
+            msimg32.AlphaBlend(
+                hdc, x, y, width, height, memdc, 0, 0, width, height, blend
+            )
+            gdi32.SelectObject(memdc, previous)
+        finally:
+            gdi32.DeleteDC(memdc)
+            gdi32.DeleteObject(bitmap)
 
     def _draw_brand(self, hdc, letters: str, x: int, y: int, size: int, colour: int) -> int:
         """Draw the wordmark as one run; returns its advance width.
@@ -1104,7 +1391,10 @@ class NativeSplash:
 
             # --- footer: hairline track, gold fill, travelling dot, percent
             track_y = self._h - int(62 * s)
-            self._fill_rect(canvas, colours["track"], (pad, track_y, self._w - pad, track_y + max(3, int(2.67 * s))))
+            # Exactly two CSS pixels, like the reference: the card reads as a
+            # hairline rather than a bar, which is a large part of its restraint.
+            track_h = max(2, int(round(TRACK_HEIGHT * s)))
+            self._fill_rect(canvas, colours["track"], (pad, track_y, self._w - pad, track_y + track_h))
 
             span = self._w - 2 * pad
             percent = min(100.0, max(0.0, self._progress))
@@ -1116,8 +1406,14 @@ class NativeSplash:
                 self._fill_rect(
                     canvas,
                     colours["gold"],
-                    (pad, track_y, pad + max(filled_width, 2), track_y + max(3, int(2.67 * s))),
+                    (pad, track_y, pad + max(filled_width, 2), track_y + track_h),
                 )
+                # While a stage is stalled the finished part carries a highlight
+                # that travels along it (the reference's "waiting" state). It is a
+                # three-stop horizontal gradient clipped to the fill, so it reads as
+                # a soft glint rather than a block sliding on the line.
+                if self._stalled(time.monotonic()) and filled_width > int(8 * s):
+                    self._draw_shine(canvas, pad, filled_width, track_y, track_h, colours)
                 dot = max(5, int(6 * s))
                 dot_x = pad + filled_width
                 brush = gdi32.CreateSolidBrush(self._rgb(colours["gold"]))
@@ -1151,14 +1447,19 @@ class NativeSplash:
             gdi32.SelectObject(canvas, old)
 
             number_x = self._w - pad - symbol_width - number_width
-            self._draw_text(
+            # The digits carry the gold ramp (champagne at the top, bronze at the
+            # bottom) while the percent sign stays flat grey, exactly as in the
+            # reference card; a flat gold number was the most visible difference
+            # left in the footer.
+            self._draw_gradient_text(
                 canvas,
                 percent_text,
                 number_x,
                 meta_y - int(8 * s),
                 number_size,
+                colours["gold_light"],
                 colours["gold"],
-                weight=300,
+                colours["gold_dark"],
             )
             self._draw_text(
                 canvas,
