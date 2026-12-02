@@ -521,23 +521,60 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
         guard.show_requested.connect(window.restore_from_tray)
         guard.bind_window()
 
-    window.show()
-    _win32_topmost(True)
-    _bring_to_front()
-    QTimer.singleShot(1800, _unpin_topmost)
+    revealed = {"done": False}
 
-    if splash is not None:
-        try:
-            splash.close()
-        except (RuntimeError, AttributeError):
-            _logger.debug("could not close the splash", exc_info=True)
+    def _reveal_window() -> None:
+        """Show the main window and retire the splash.
+
+        With the native splash on screen there is no reason to put a half-built
+        window in front of the user: the sidebar has no albums yet and the UI
+        thread is busy binding the library and kicking off the start-up scan,
+        which Windows reports as an unresponsive window (the hourglass cursor).
+        The window is therefore shown only once the start-up stages have built
+        the sidebar, and the splash covers that work instead.
+        """
+
+        if revealed["done"]:
+            return
+        revealed["done"] = True
+        window.show()
+        _win32_topmost(True)
+        _bring_to_front()
+        QTimer.singleShot(1800, _unpin_topmost)
+        _logger.info("startup: main window revealed")
+        if splash is not None:
+            try:
+                splash.close()
+            except (RuntimeError, AttributeError):
+                _logger.debug("could not close the splash", exc_info=True)
+
+    # Without a native splash the in-window overlay carries the progress and
+    # needs a visible window; with one, the splash carries it and the window
+    # waits for the stages below.
+    if splash is None:
+        _reveal_window()
+
+    # Safety net: a failing stage must not leave the user staring at a splash
+    # forever with no window behind it.
+    QTimer.singleShot(30000, _reveal_window)
 
     # Break the heavy startup into multiple event-loop steps so the overlay
     # can repaint between each step (prevents "未响应" appearance).
-    # ``processEvents()`` is called after each ``set_message`` to let the
-    # overlay repaint before the next heavy synchronous operation begins.
     coordinator_ref: list = []
     _scan_finished = False  # 跟踪扫描是否完成
+
+    def _pump_ui() -> None:
+        """Repaint the startup feedback between stages, when there is any.
+
+        ``processEvents()`` also runs whatever the scan worker has queued, and
+        that handler merges rows, writes SQLite and rebuilds the album tree on
+        the UI thread. During start-up those nested calls added ~20 s to the
+        step that opens the library. With the native splash there is nothing to
+        repaint anyway, so events stay queued until the window is up.
+        """
+
+        if overlay.isVisible():
+            app.processEvents()
 
     # ⭐ 关键修改：先连接信号，再启动扫描，避免信号丢失
     def _connect_scan_signals() -> None:
@@ -548,7 +585,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
             nonlocal _scan_finished
             if not _scan_finished:
                 overlay.show_scan_progress(current, total)
-                app.processEvents()
+                _pump_ui()
 
         def _on_scan_finished(root: Path, success: bool) -> None:
             nonlocal _scan_finished
@@ -594,7 +631,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
     def _step1_create_coordinator() -> None:
         try:
             overlay.set_message(tr("startup.init_components"))
-            app.processEvents()
+            _pump_ui()
             _logger.info("startup step 1: creating MainCoordinator")
             coordinator = MainCoordinator(window, context)
             window.set_coordinator(coordinator)
@@ -608,7 +645,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
         """⚠️ 重要：在 resume_startup_tasks 之前连接扫描信号。"""
         try:
             overlay.set_message("初始化信号...")
-            app.processEvents()
+            _pump_ui()
             _logger.info("startup step 2: connecting scan signals BEFORE opening library")
 
             # 先连接 overlay 的扫描信号
@@ -642,11 +679,11 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
         """检查是否首次启动。"""
         try:
             overlay.set_message("检查配置...")
-            app.processEvents()
+            _pump_ui()
             _logger.info("startup step 3: checking first launch")
             if context.needs_workspace_config():
                 overlay.set_message("配置工作目录...")
-                app.processEvents()
+                _pump_ui()
                 _logger.info("startup step 3: workspace configuration needed")
                 context.show_welcome_wizard()
             QTimer.singleShot(0, _advance)
@@ -660,7 +697,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
             nonlocal _scan_finished
 
             overlay.set_message(tr("startup.opening_library"))
-            app.processEvents()
+            _pump_ui()
             _logger.info("startup step 4: opening library")
 
             # 打开库（同步完成路径绑定，随后启动后台扫描）
@@ -753,10 +790,11 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
                 _logger.warning("startup step 5: overlay already deleted, skipping")
                 coordinator = coordinator_ref[0]
                 coordinator.finish_startup()
+                _reveal_window()
                 return
 
             overlay.set_message(tr("startup.loading_photos"))
-            app.processEvents()
+            _pump_ui()
             coordinator = coordinator_ref[0]
 
             # 检查是否有有效的相册路径参数
@@ -783,6 +821,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
                     _logger.debug("sidebar select_home failed (non-critical)", exc_info=True)
                 coordinator._navigation.open_home()
                 coordinator.finish_startup()
+                _reveal_window()
                 overlay.dismiss()
                 _logger.info("startup complete (no library)")
                 return
@@ -837,6 +876,7 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
             # 这可以显著改善首次浏览时的流畅度
             QTimer.singleShot(500, _warm_up_thumbnail_cache)
 
+            _reveal_window()
             overlay.dismiss()
             _logger.info("startup complete")
         except Exception:
@@ -850,7 +890,8 @@ def main(argv: list[str] | None = None, app=None, splash=None) -> int:
             _step3_check_first_launch,
             _step4_open_library,
             _step5_select_photos,
-        ]
+        ],
+        on_error=_reveal_window,
     )
 
     def _advance() -> None:

@@ -73,6 +73,22 @@ into the photo folder.*
 
 ### Startup
 
+- The main window is no longer shown before it is ready. It used to appear the
+  moment `MainWindow` was constructed, while the start-up stages were still
+  binding the library and loading the sidebar — an album-less window whose
+  thread was busy in the scan, which Windows reported with the hourglass
+  cursor, until the albums finally appeared seconds later (measured: 25.0 s from
+  window creation to "startup complete" on a cold library). The native splash
+  now stays up until those stages have built the sidebar, and the window is
+  revealed with its content already in place. A 30 s watchdog and the
+  `StartupSequence` error hook reveal it anyway if a stage fails.
+- The start-up stages stopped pumping the Qt event queue while the splash is
+  up. `processEvents()` ran whatever the scan worker had queued, and that
+  handler merges rows, writes SQLite and rebuilds the album tree on the UI
+  thread; the nested work made the "open library" stage take 23.6 s (now 4.0 s).
+  With the in-window overlay (no native splash) the pumping still happens, so
+  that path keeps repainting.
+
 - The first feedback window no longer waits for Qt. The Win32 splash (pure
   `ctypes`) was created *after* `import PySide6`, `QApplication` and the
   single-instance guard, so on a cold boot the desktop stayed empty for seconds

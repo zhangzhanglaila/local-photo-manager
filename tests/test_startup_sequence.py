@@ -41,6 +41,21 @@ def test_a_failing_stage_stops_the_sequence() -> None:
     assert sequence.finished
 
 
+def test_a_failing_stage_reports_through_the_error_hook() -> None:
+    """The GUI shows its window from that hook; a crash must not hide it."""
+
+    notified: list[str] = []
+
+    def boom() -> None:
+        raise RuntimeError("stage failed")
+
+    sequence = StartupSequence([boom], on_error=lambda: notified.append("shown"))
+
+    assert sequence.run_next() is True
+
+    assert notified == ["shown"]
+
+
 def test_stages_cannot_be_added_after_finishing() -> None:
     sequence = StartupSequence([])
     run_all([])

@@ -22,11 +22,20 @@ Stage = Callable[[], None]
 class StartupSequence:
     """Run startup stages exactly once, in declaration order."""
 
-    def __init__(self, stages: Iterable[Stage]) -> None:
+    def __init__(
+        self,
+        stages: Iterable[Stage],
+        *,
+        on_error: Callable[[], None] | None = None,
+    ) -> None:
         self._stages: list[Stage] = list(stages)
         self._index = 0
         self._started = False
         self._finished = False
+        #: Called when a stage raises. The GUI uses this to put the main window on
+        #: screen: startup now runs behind the splash, and a failing stage must not
+        #: leave the user with a splash and no window behind it.
+        self._on_error = on_error
 
     # ------------------------------------------------------------------ state
     @property
@@ -68,6 +77,11 @@ class StartupSequence:
                 _LOGGER.exception(
                     "startup stage %d/%d failed", self._index, len(self._stages)
                 )
+                if self._on_error is not None:
+                    try:
+                        self._on_error()
+                    except Exception:  # noqa: BLE001 - recovery must not mask the cause
+                        _LOGGER.exception("startup error handler failed")
                 self._finished = True
                 return True
         self._finished = True
