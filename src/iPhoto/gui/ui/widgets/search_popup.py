@@ -371,7 +371,10 @@ class SearchPopup(QFrame):
     def set_album_scope(self, label: str | None) -> None:
         self._album_label = label
         self._scope_album.setEnabled(bool(label))
-        self._scope_album.setToolTip(label or "")
+        # Name the album so "当前相册" is unambiguous after a scope is reused.
+        self._scope_album.setToolTip(
+            tr("search.popup.scope_album_tooltip", album=label) if label else ""
+        )
         if not label and self._scope == "album":
             self._set_scope("all")
 

@@ -57,3 +57,32 @@ def test_short_queries_are_ignored(monkeypatch):
     )
 
     assert search_thread.match_location_hits(Path("."), "武", None) == []
+
+
+def test_session_rows_uses_the_application_query(tmp_path: Path) -> None:
+    """The location tier reads through the session, not a dead import path.
+
+    ``session_rows`` imported ``AssetQuery`` from ``iPhoto.application.dtos``,
+    where it does not exist. The resulting ImportError was swallowed by the
+    location-search ``except``, so place-name hits never reached the results.
+    """
+
+    from iPhoto.domain.models.query import AssetQuery
+
+    class _Queries:
+        def __init__(self) -> None:
+            self.queries: list[AssetQuery] = []
+
+        def read_query_asset_rows(self, root, query):
+            self.queries.append(query)
+            return [{"id": "asset-a"}]
+
+    class _Session:
+        def __init__(self) -> None:
+            self.asset_queries = _Queries()
+
+    session = _Session()
+    rows = search_thread.session_rows(session, tmp_path)
+
+    assert rows == [{"id": "asset-a"}]
+    assert isinstance(session.asset_queries.queries[0], AssetQuery)

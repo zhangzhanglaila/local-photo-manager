@@ -434,14 +434,28 @@ class GalleryPageWidget(QWidget):
         if hasattr(self.grid_view, "dismiss_loading_state"):
             self.grid_view.dismiss_loading_state()
 
-    def show_search_results_header(self, query: str, count: int) -> None:
+    def show_search_results_header(
+        self, query: str, count: int, scope: str | None = None
+    ) -> None:
         """Show search results header with back button.
 
         Args:
             query: The search query.
             count: Number of results.
+            scope: Album name when the search was limited to one album. Showing
+                it here is the only persistent indication of the scope: the
+                dropdown that selected it is hidden while results are on screen.
         """
-        self._search_results_label.setText(f"搜索“{query}” · {count} 张")
+        if scope:
+            text = tr(
+                "search.results.header_scoped",
+                query=query,
+                count=count,
+                scope=scope,
+            )
+        else:
+            text = tr("search.results.header", query=query, count=count)
+        self._search_results_label.setText(text)
         self._search_results_header.show()
 
     def hide_search_results_header(self) -> None:

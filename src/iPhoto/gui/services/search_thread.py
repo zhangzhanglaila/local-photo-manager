@@ -64,7 +64,7 @@ def clear_search_embedding_cache() -> None:
 def session_rows(session, library_root: Path) -> list[dict]:
     """Read asset rows through the session, falling back to the index store."""
 
-    from iPhoto.application.dtos import AssetQuery
+    from iPhoto.domain.models.query import AssetQuery
 
     queries = getattr(session, "asset_queries", None)
     if queries is not None:
@@ -207,8 +207,184 @@ class SearchThread(QThread):
         # a text query ("find similar photos").
         self._similar_to = similar_to
 
+    def _album_asset_ids(self) -> set[str]:
+        """Return the ids of the indexed assets inside the album scope.
+
+        The scope must apply to every result tier, not just the vector ranking:
+        an OCR or place-name hit outside the current album made "当前相册" show
+        photos from the whole library. The id set is resolved once and reused by
+        all tiers so the filter adds no per-tier database work.
+        """
+
+        album_path = str(self._scope_album_path or "").rstrip("/")
+        if not album_path:
+            return set()
+
+        query_service = (
+            getattr(self._library_session, "asset_queries", None)
+            if self._library_session is not None
+            else None
+        )
+        if query_service is not None:
+            try:
+                from iPhoto.domain.models.query import AssetQuery
+
+                rows = query_service.read_query_asset_rows(
+                    Path(self._library_root),
+                    AssetQuery(
+                        album_path=album_path,
+                        include_subalbums=True,
+                    ),
+                )
+                return {
+                    str(row["id"])
+                    for row in rows
+                    if isinstance(row, dict) and row.get("id")
+                }
+            except Exception:
+                _LOGGER.warning("Album scope query failed", exc_info=True)
+
+        # The session surfaces may be absent in tests or during shutdown; fall
+        # back to the index rows and match the album prefix directly.
+        rows = session_rows(self._library_session, Path(self._library_root))
+        prefix = album_path + "/"
+        ids: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            parent = row.get("parent_album_path")
+            rel = row.get("rel")
+            if parent == album_path or (
+                isinstance(rel, str) and rel.startswith(prefix)
+            ):
+                ids.add(str(row["id"]))
+        return ids
+
+    def _rank_visual(self, service, all_embeddings) -> tuple[list[dict], str]:
+        """Rank *all_embeddings* by the text query or by the source photo.
+
+        Returns the visual rows and an error string. The caller emits the error
+        and stops, which keeps these early-return paths out of ``run``.
+        """
+
+        import numpy as _np
+
+        from iPhoto.agent.services.search_ranking import (
+            needs_translation as _needs_translation,
+            labels_for_query,
+            other_labels,
+            precision_params,
+            select_results,
+            translate_query,
+            translation_is_partial,
+        )
+
+        matrix = _np.stack([item["embedding"] for item in all_embeddings])
+
+        if self._similar_to:
+            query_index = next(
+                (
+                    index
+                    for index, item in enumerate(all_embeddings)
+                    if item["asset_id"] == self._similar_to
+                ),
+                None,
+            )
+            if query_index is None:
+                return [], tr("search.error.similar_source")
+            query_embedding = all_embeddings[query_index]["embedding"]
+            sim_scores = matrix @ query_embedding
+            # The source photo itself is always the perfect match.
+            sim_scores[query_index] = -1.0
+            keep_indices = select_results(sim_scores, floor=0.65, margin=0.08)
+        else:
+            _family = self._model_spec.family
+            # Only the English-only CLIP tower needs the built-in
+            # glossary. SigLIP embeds Chinese natively, and the
+            # glossary drops meaning there ("茉酸奶" → "yogurt"),
+            # so the query is encoded exactly as typed.
+            if _needs_translation(_family):
+                translated_query = translate_query(self._query)
+                partial_translation = translation_is_partial(self._query)
+            else:
+                translated_query = self._query
+                partial_translation = False
+
+            query_embedding = service.encode_text(translated_query)
+            if query_embedding is None:
+                return [], tr("search.error.encode")
+
+            sim_scores = matrix @ query_embedding
+            floor, margin, margin_tolerance, zscore = precision_params(
+                self._precision,
+                family=_family,
+            )
+            try:
+                settings = SearchSettings.from_env()
+                if settings.min_similarity_override is not None:
+                    floor = settings.min_similarity_override
+            except Exception:
+                pass
+
+            if partial_translation:
+                # Untranslated or partly translated Chinese leaves
+                # the model guessing, so keep only the head of the
+                # distribution. These margins are relative to the
+                # family's floor: the old absolute 0.265/0.28 were
+                # CLIP-scale numbers and rejected every SigLIP hit
+                # (its matches peak near 0.13), which turned real
+                # queries into 0 photos.
+                base_floor = floor
+                floor = max(floor, base_floor * 1.10)
+                margin = min(margin, margin * 0.6)
+                if translated_query == self._query:
+                    floor = max(floor, base_floor * 1.17)
+                    margin = min(margin, margin * 0.33)
+
+            margins = None
+            group = labels_for_query(translated_query)
+            if group is not None and margin_tolerance is not None:
+                other_vectors = [
+                    vector
+                    for label in other_labels(group)
+                    if (vector := service.encode_text_cached(label)) is not None
+                ]
+                if other_vectors:
+                    other_scores = matrix @ _np.stack(other_vectors).T
+                    margins = sim_scores - other_scores.max(axis=1)
+
+            keep_indices = select_results(
+                sim_scores,
+                floor=floor,
+                margin=margin,
+                margins=margins,
+                margin_tolerance=margin_tolerance,
+                zscore=zscore,
+            )
+
+        return (
+            [
+                {
+                    "asset_id": all_embeddings[index]["asset_id"],
+                    "score": float(sim_scores[index]),
+                    "source": "semantic",
+                }
+                for index in keep_indices
+            ],
+            "",
+        )
+
     def run(self):
         try:
+            # Resolve the album scope before loading the model: an empty album
+            # must answer immediately instead of decoding 577 MB of weights.
+            scope_ids = (
+                self._album_asset_ids() if self._scope_album_path else None
+            )
+            if scope_ids is not None and not scope_ids:
+                self.finished.emit(None, tr("search.error.no_photos"))
+                return
+
             from iPhoto.agent.infrastructure.clip_embedding import CLIPEmbeddingService
             from iPhoto.bootstrap.embedding_index import load_stored_embeddings
             from iPhoto.agent.services import search_models
@@ -268,16 +444,21 @@ class SearchThread(QThread):
             )
 
             # 2. Load embeddings
-            from iPhoto.agent.services import search_models as _search_models
-
             all_embeddings = load_search_embeddings(
                 self._library_root,
                 model_name=self._model_spec.dir_name,
             )
 
-            if not all_embeddings:
+            if not all_embeddings and scope_ids is None:
                 self.finished.emit(None, tr("search.error.no_index"))
                 return
+
+            if scope_ids is not None:
+                all_embeddings = [
+                    item
+                    for item in all_embeddings
+                    if str(item.get("asset_id")) in scope_ids
+                ]
 
             self.progress.emit(
                 SearchProgress(
@@ -288,162 +469,14 @@ class SearchThread(QThread):
                 )
             )
 
-            # Scope: "当前相册" keeps only the embeddings of the album the
-            # user is looking at.
-            if self._scope_album_path:
-                try:
-                    from iPhoto.domain.models.query import AssetQuery
-
-                    query_service = (
-                        getattr(self._library_session, "asset_queries", None)
-                        if self._library_session is not None
-                        else None
-                    )
-                    if query_service is not None:
-                        scoped_rows = query_service.read_query_asset_rows(
-                            Path(self._library_root),
-                            AssetQuery(
-                                album_path=self._scope_album_path,
-                                include_subalbums=True,
-                            ),
-                        )
-                        scoped_ids = {
-                            row.get("id")
-                            for row in scoped_rows
-                            if isinstance(row, dict)
-                        }
-                        all_embeddings = [
-                            item
-                            for item in all_embeddings
-                            if item["asset_id"] in scoped_ids
-                        ]
-                except Exception:
-                    logging.getLogger(__name__).warning(
-                        "Album scope filter failed", exc_info=True
-                    )
-                if not all_embeddings:
-                    self.finished.emit(None, tr("search.error.no_photos"))
+            visual_results: list[dict] = []
+            if all_embeddings:
+                visual_results, ranking_error = self._rank_visual(
+                    service, all_embeddings
+                )
+                if ranking_error:
+                    self.finished.emit(None, ranking_error)
                     return
-
-            # Adaptive cutoff: keep the head of *this* query's score
-            # distribution instead of one global threshold (0.24 admitted
-            # 366 "dog" photos and 653 "cat" ones on a real library).
-            # Animal queries additionally require the query to beat the
-            # best-scoring other animal, which is the zero-shot
-            # "is this more a dog than any other animal?" decision.
-            import os as _os
-
-            import numpy as _np
-
-            from iPhoto.agent.services.search_ranking import (
-                needs_translation as _needs_translation,
-                labels_for_query,
-                other_labels,
-                precision_params,
-                select_results,
-                translate_query,
-                translation_is_partial,
-            )
-
-
-            matrix = _np.stack([item["embedding"] for item in all_embeddings])
-
-            if self._similar_to:
-                query_index = next(
-                    (
-                        index
-                        for index, item in enumerate(all_embeddings)
-                        if item["asset_id"] == self._similar_to
-                    ),
-                    None,
-                )
-                if query_index is None:
-                    self.finished.emit(None, "找不到这张照片的向量")
-                    return
-                query_embedding = all_embeddings[query_index]["embedding"]
-                sim_scores = matrix @ query_embedding
-                # The source photo itself is always the perfect match.
-                sim_scores[query_index] = -1.0
-                keep_indices = select_results(
-                    sim_scores, floor=0.65, margin=0.08
-                )
-            else:
-                _family = self._model_spec.family
-                # Only the English-only CLIP tower needs the built-in
-                # glossary. SigLIP embeds Chinese natively, and the
-                # glossary drops meaning there ("茉酸奶" → "yogurt"),
-                # so the query is encoded exactly as typed.
-                if _needs_translation(_family):
-                    translated_query = translate_query(self._query)
-                    partial_translation = translation_is_partial(self._query)
-                else:
-                    translated_query = self._query
-                    partial_translation = False
-
-                query_embedding = service.encode_text(translated_query)
-                if query_embedding is None:
-                    self.finished.emit(None, tr("search.error.encode"))
-                    return
-
-                sim_scores = matrix @ query_embedding
-                floor, margin, margin_tolerance, zscore = precision_params(
-                    self._precision,
-                    family=_family,
-                )
-                try:
-                    settings = SearchSettings.from_env()
-                    if settings.min_similarity_override is not None:
-                        floor = settings.min_similarity_override
-                except Exception:
-                    pass
-
-                if partial_translation:
-                    # Untranslated or partly translated Chinese leaves
-                    # the model guessing, so keep only the head of the
-                    # distribution. These margins are relative to the
-                    # family's floor: the old absolute 0.265/0.28 were
-                    # CLIP-scale numbers and rejected every SigLIP hit
-                    # (its matches peak near 0.13), which turned real
-                    # queries into 0 photos.
-                    base_floor = floor
-                    floor = max(floor, base_floor * 1.10)
-                    margin = min(margin, margin * 0.6)
-                    if translated_query == self._query:
-                        floor = max(floor, base_floor * 1.17)
-                        margin = min(margin, margin * 0.33)
-
-                margins = None
-                group = labels_for_query(translated_query)
-                if group is not None and margin_tolerance is not None:
-                    other_vectors = [
-                        vector
-                        for label in other_labels(group)
-                        if (
-                            vector := service.encode_text_cached(label)
-                        )
-                        is not None
-                    ]
-                    if other_vectors:
-                        other_scores = matrix @ _np.stack(other_vectors).T
-                        margins = sim_scores - other_scores.max(axis=1)
-
-                keep_indices = select_results(
-                    sim_scores,
-                    floor=floor,
-                    margin=margin,
-                    margins=margins,
-                    margin_tolerance=margin_tolerance,
-                    zscore=zscore,
-                )
-
-            results = [
-                {
-                    "asset_id": all_embeddings[index]["asset_id"],
-                    "score": float(sim_scores[index]),
-                    "source": "semantic",
-                }
-                for index in keep_indices
-            ]
 
             # Result order is relevance, and the gallery now preserves it
             # (``AssetQuery(order_by="relevance")``). The order is built in
@@ -501,12 +534,27 @@ class SearchThread(QThread):
                         "Location search failed", exc_info=True
                     )
 
+            # Text and place hits come from library-wide indexes. Apply the same
+            # album id set to them, otherwise "当前相册" still lists photos that
+            # merely matched by OCR text or place name elsewhere in the library.
+            if scope_ids is not None:
+                text_results = [
+                    item
+                    for item in text_results
+                    if str(item["asset_id"]) in scope_ids
+                ]
+                location_results = [
+                    item
+                    for item in location_results
+                    if str(item["asset_id"]) in scope_ids
+                ]
+
             # One row per photo, first tier wins: a photo that both contains the
             # text and looks similar is reported as the text hit, which is the
             # stronger claim and explains why it ranked first.
             ordered: list[dict] = []
             seen_ids: set[str] = set()
-            for item in (*text_results, *results, *location_results):
+            for item in (*text_results, *visual_results, *location_results):
                 if item["asset_id"] in seen_ids:
                     continue
                 seen_ids.add(item["asset_id"])

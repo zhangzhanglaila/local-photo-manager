@@ -103,11 +103,35 @@ class SearchCoordinator(QObject):
         self._context.settings.set("agent.search_history", [])
         self._window.ui.main_header.set_search_history([])
 
+    def _view_section(self) -> str | None:
+        """Name of the gallery section currently displayed, when known."""
+
+        gallery_vm = getattr(self, "_gallery_vm", None)
+        section = getattr(gallery_vm, "current_section", None)
+        return getattr(section, "value", None)
+
     def current_album_rel_path(self) -> str | None:
-        """Library-relative path of the album being viewed, if any."""
+        """Library-relative path of the album being viewed, if any.
+
+        A results page sets ``active_root`` to the library root, so deriving the
+        scope from that alone made the second album-scoped search fall back to
+        the whole library. While the results of an album-scoped search are on
+        screen, that album remains the scope.
+        """
+
+        state = getattr(self, "_search_state", None)
+        if (
+            isinstance(state, dict)
+            and state.get("scope") == "album"
+            and self._view_section() == "search_results"
+        ):
+            saved = state.get("scope_album_path")
+            if saved:
+                return str(saved)
 
         root = self._context.library.root()
-        active = getattr(self._gallery_vm, "active_root", None)
+        gallery_vm = getattr(self, "_gallery_vm", None)
+        active = getattr(gallery_vm, "active_root", None)
         active_path = getattr(active, "value", active)
         if root is None or active_path is None:
             return None
@@ -122,6 +146,14 @@ class SearchCoordinator(QObject):
     def current_album_label(self) -> str | None:
         relative = self.current_album_rel_path()
         return Path(relative).name if relative else None
+
+    def result_scope_label(self) -> str | None:
+        """Album name shown next to the result count, if the search was scoped."""
+
+        state = self._search_state
+        if isinstance(state, dict) and state.get("scope") == "album":
+            return state.get("scope_album_label")
+        return None
 
     def prepare_search_popup(self) -> None:
         """Fill the dropdown with history, scope and visual shortcuts."""
@@ -215,7 +247,22 @@ class SearchCoordinator(QObject):
         self, query: str, scope: str = "all", *, similar_to: str | None = None
     ) -> None:
         """Handle semantic search request from the search input."""
-        self._logger.info("Search requested: %s (scope=%s)", query, scope)
+        # Resolve the album once, before the duplicate check and before the
+        # worker starts: the current view can change while the search runs.
+        scope_album_path = (
+            self.current_album_rel_path() if scope == "album" else None
+        )
+        if scope == "album" and not scope_album_path:
+            scope = "all"
+        scope_album_label = (
+            Path(scope_album_path).name if scope_album_path else None
+        )
+        self._logger.info(
+            "Search requested: %s (scope=%s, album=%s)",
+            query,
+            scope,
+            scope_album_path,
+        )
 
         state = self._search_state
         if (
@@ -223,6 +270,8 @@ class SearchCoordinator(QObject):
             and not state.get("done")
             and state.get("query") == query
             and state.get("similar_to") == similar_to
+            and state.get("scope") == scope
+            and state.get("scope_album_path") == scope_album_path
         ):
             # Same query is already searching (e.g. Enter pressed twice): show the
             # panel again instead of spawning a second worker that loads the model
@@ -243,6 +292,8 @@ class SearchCoordinator(QObject):
             "error": "",
             "serial": serial,
             "scope": scope,
+            "scope_album_path": scope_album_path,
+            "scope_album_label": scope_album_label,
             "similar_to": similar_to,
         }
         # A dedicated sidebar entry keeps the search reachable while it loads, so
@@ -286,9 +337,7 @@ class SearchCoordinator(QObject):
             self._active_search_spec(),
             library_session=library_session,
             precision=self.search_precision(),
-            scope_album_path=(
-                self.current_album_rel_path() if scope == "album" else None
-            ),
+            scope_album_path=scope_album_path,
             similar_to=similar_to,
         )
         thread.finished.connect(on_finished)
@@ -318,10 +367,11 @@ class SearchCoordinator(QObject):
         # returns to, even when the search was started from the Home view.
         ui.gallery_page.show_grid()
         ui.gallery_page.hide_loading()
+        scope_label = self.result_scope_label()
         if not results:
             # Order matters: paint the "no matches" state first so a failure in
             # the model update cannot leave the previous search's photos visible.
-            ui.gallery_page.show_search_results_header(query, 0)
+            ui.gallery_page.show_search_results_header(query, 0, scope_label)
             ui.gallery_page.show_search_empty(query)
             try:
                 self._gallery_vm.show_search_results([])
@@ -332,7 +382,7 @@ class SearchCoordinator(QObject):
 
         # Show search results header with back button
         total_count = len(results)
-        ui.gallery_page.show_search_results_header(query, total_count)
+        ui.gallery_page.show_search_results_header(query, total_count, scope_label)
         asset_ids = [r["asset_id"] for r in results]
         # The worker already ordered the list by relevance; keep it.
         self._gallery_vm.show_search_results(asset_ids, preserve_order=True)
@@ -473,11 +523,24 @@ class SearchCoordinator(QObject):
 
     def on_search_back(self) -> None:
         """Handle back button click during search."""
+        state = self._search_state
+        scope_album_path = (
+            state.get("scope_album_path")
+            if isinstance(state, dict) and state.get("scope") == "album"
+            else None
+        )
         # Hide search results header
         ui = self._window.ui
         self._search_state = None
         ui.sidebar.clear_search()
         ui.gallery_page.hide_search_results_header()
+        # An album-scoped search belongs to that album; returning to "all photos"
+        # would drop the context the scope was chosen in.
+        root = self._context.library.root()
+        if scope_album_path and root is not None:
+            self._gallery_vm.open_album(Path(root) / str(scope_album_path))
+            self._status_bar.show_message("")
+            return
         # Return to normal gallery view
         self._gallery_vm.open_all_photos()
         self._status_bar.show_message("")

@@ -45,7 +45,7 @@ class _GalleryPage:
     def hide_loading(self) -> None:
         pass
 
-    def show_search_results_header(self, query, count) -> None:
+    def show_search_results_header(self, query, count, scope=None) -> None:
         pass
 
     def show_search_empty(self, query) -> None:
@@ -67,6 +67,9 @@ class _EmbeddingService:
 
 
 class _Session:
+    def __init__(self) -> None:
+        self.asset_queries = None
+
     def get_embedding_service(self):
         return _EmbeddingService()
 
@@ -109,6 +112,7 @@ class _Coordinator(SearchCoordinator):
         )
         self._status_bar = _StatusBar()
         self.spec_lookups = 0
+        self.session = _Session()
 
     # Stubs for the surface the method touches.
     def show_search_loading(self, query, sub_message=None, show_continue=False) -> None:
@@ -119,13 +123,10 @@ class _Coordinator(SearchCoordinator):
         return SimpleNamespace(dir_name="siglip2-base", family="siglip")
 
     def _active_session(self):
-        return _Session()
+        return self.session
 
     def search_precision(self) -> str:
         return "balanced"
-
-    def current_album_rel_path(self):
-        return None
 
     def retire_search_thread(self, thread) -> None:
         pass
@@ -278,3 +279,177 @@ def test_text_hits_rank_before_visual_matches_and_absorb_duplicates(monkeypatch)
         "asset-ocr": "ocr",
         "asset-b": "semantic",
     }
+
+
+class _QueryService:
+    """Return the album's visible asset ids and record the scope query."""
+
+    def __init__(self, asset_ids: set[str]) -> None:
+        self.asset_ids = asset_ids
+        self.queries: list = []
+
+    def read_query_asset_rows(self, root, query):
+        self.queries.append(query)
+        return [{"id": asset_id} for asset_id in sorted(self.asset_ids)]
+
+
+def _album_scoped_coordinator(
+    monkeypatch, asset_ids: set[str]
+) -> tuple[_Coordinator, _QueryService]:
+    from iPhoto.gui.services import search_thread as search_thread_module
+
+    coordinator = _Coordinator()
+    coordinator._gallery_vm = SimpleNamespace(
+        current_section=SimpleNamespace(value="album"),
+        active_root=SimpleNamespace(value=Path("D:/library/Trip")),
+    )
+    query_service = _QueryService(asset_ids)
+    coordinator.session.asset_queries = query_service
+    monkeypatch.setattr(
+        search_thread_module,
+        "match_location_hits",
+        lambda root, query, rows=None: [
+            ("asset-place", "trip"),
+            ("asset-outside", "paris"),
+        ],
+    )
+    return coordinator, query_service
+
+
+def _run_last_search(coordinator: _Coordinator) -> tuple[list, str]:
+    thread = coordinator._search_threads[-1]
+    captured: list[tuple] = []
+    thread.finished.connect(lambda results, error: captured.append((results, error)))
+    thread.run()
+    return captured[-1]
+
+
+def test_album_scope_filters_visual_ocr_and_location_hits(monkeypatch) -> None:
+    """Every result tier must respect "当前相册", not only the vector ranking."""
+
+    from iPhoto.ai.db import ocr_database
+    from iPhoto.ai.ocr.models import OCRSearchResult
+
+    _install_fakes(monkeypatch)
+    coordinator, query_service = _album_scoped_coordinator(
+        monkeypatch, {"asset-a", "asset-c", "asset-place"}
+    )
+
+    class _OcrRepo:
+        def search(self, query, limit=100):
+            return [
+                OCRSearchResult(
+                    asset_id="asset-a",
+                    asset_rel="Trip/a.jpg",
+                    text="dog",
+                    confidence=0.9,
+                    rank=0.0,
+                ),
+                OCRSearchResult(
+                    asset_id="asset-ocr",
+                    asset_rel="Elsewhere/ocr.jpg",
+                    text="dog",
+                    confidence=0.8,
+                    rank=0.0,
+                ),
+            ]
+
+    monkeypatch.setattr(ocr_database, "get_ocr_repository", lambda root: _OcrRepo())
+
+    SearchCoordinator.handle_search_requested(coordinator, "dog", "album")
+    results, error = _run_last_search(coordinator)
+
+    assert error == ""
+    assert [result["asset_id"] for result in results] == [
+        "asset-a",
+        "asset-c",
+        "asset-place",
+    ]
+    assert "asset-ocr" not in {result["asset_id"] for result in results}
+    assert "asset-outside" not in {result["asset_id"] for result in results}
+    assert query_service.queries[0].album_path == "Trip"
+    assert query_service.queries[0].include_subalbums is True
+
+
+def test_album_scope_survives_a_missing_visual_index(monkeypatch) -> None:
+    """OCR must still answer when the album's own embeddings are unavailable."""
+
+    from iPhoto.ai.db import ocr_database
+    from iPhoto.ai.ocr.models import OCRSearchResult
+    from iPhoto.bootstrap import embedding_index
+
+    _install_fakes(monkeypatch)
+    monkeypatch.setattr(
+        embedding_index,
+        "load_stored_embeddings",
+        lambda root, model_name=None: [
+            {
+                "asset_id": "asset-outside",
+                "embedding": np.array([1.0, 0.0, 0.0], dtype=np.float32),
+            }
+        ],
+    )
+    coordinator, _query_service = _album_scoped_coordinator(monkeypatch, {"asset-a"})
+
+    class _OcrRepo:
+        def search(self, query, limit=100):
+            return [
+                OCRSearchResult(
+                    asset_id="asset-a",
+                    asset_rel="Trip/a.jpg",
+                    text="dog",
+                    confidence=0.9,
+                    rank=0.0,
+                )
+            ]
+
+    monkeypatch.setattr(ocr_database, "get_ocr_repository", lambda root: _OcrRepo())
+
+    SearchCoordinator.handle_search_requested(coordinator, "dog", "album")
+    results, error = _run_last_search(coordinator)
+
+    assert error == ""
+    assert [result["asset_id"] for result in results] == ["asset-a"]
+    assert results[0]["source"] == "ocr"
+
+
+def test_same_query_in_another_scope_starts_a_new_search(monkeypatch) -> None:
+    """Changing the scope must not be swallowed by the duplicate guard."""
+
+    _install_fakes(monkeypatch)
+    coordinator = _Coordinator()
+
+    SearchCoordinator.handle_search_requested(coordinator, "dog", "all")
+    coordinator._gallery_vm = SimpleNamespace(
+        current_section=SimpleNamespace(value="album"),
+        active_root=SimpleNamespace(value=Path("D:/library/Trip")),
+    )
+    SearchCoordinator.handle_search_requested(coordinator, "dog", "album")
+    SearchCoordinator.handle_search_requested(coordinator, "dog", "album")
+
+    assert len(coordinator._search_threads) == 2
+    assert coordinator._search_state["scope"] == "album"
+    assert coordinator._search_state["scope_album_path"] == "Trip"
+
+
+def test_album_scope_stays_on_the_search_results_page(monkeypatch) -> None:
+    """The results page uses the library root, but keeps the scoped album."""
+
+    _install_fakes(monkeypatch)
+    coordinator = _Coordinator()
+    coordinator._search_state = {
+        "scope": "album",
+        "scope_album_path": "Trip",
+        "scope_album_label": "Trip",
+    }
+    coordinator._gallery_vm = SimpleNamespace(
+        current_section=SimpleNamespace(value="search_results"),
+        active_root=SimpleNamespace(value=Path("D:/library")),
+    )
+
+    assert coordinator.current_album_rel_path() == "Trip"
+    assert coordinator.current_album_label() == "Trip"
+    assert coordinator.result_scope_label() == "Trip"
+
+    coordinator._gallery_vm.current_section.value = "all_photos"
+    assert coordinator.current_album_rel_path() is None

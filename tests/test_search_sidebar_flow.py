@@ -229,3 +229,61 @@ def test_stale_progress_is_ignored() -> None:
     assert page.model_loading == 0
     assert page.loading == []
 
+
+class _ClearableSidebar:
+    def __init__(self) -> None:
+        self.cleared = False
+
+    def clear_search(self) -> None:
+        self.cleared = True
+
+
+class _BackGalleryVm:
+    def __init__(self) -> None:
+        self.opened: list[tuple[str, Path | None]] = []
+
+    def open_album(self, path: Path) -> None:
+        self.opened.append(("album", path))
+
+    def open_all_photos(self) -> None:
+        self.opened.append(("all", None))
+
+
+def _back_coordinator(search_state: dict) -> SimpleNamespace:
+    return SimpleNamespace(
+        _search_state=search_state,
+        _window=SimpleNamespace(
+            ui=SimpleNamespace(
+                sidebar=_ClearableSidebar(),
+                gallery_page=SimpleNamespace(
+                    hide_search_results_header=lambda: None
+                ),
+            )
+        ),
+        _context=SimpleNamespace(
+            library=SimpleNamespace(root=lambda: Path("/library"))
+        ),
+        _gallery_vm=_BackGalleryVm(),
+        _status_bar=_StatusBar(),
+    )
+
+
+def test_search_back_returns_to_the_scoped_album() -> None:
+    coordinator = _back_coordinator(
+        {"scope": "album", "scope_album_path": "Trip"}
+    )
+
+    SearchCoordinator.on_search_back(coordinator)
+
+    assert coordinator._gallery_vm.opened == [
+        ("album", Path("/library/Trip"))
+    ]
+
+
+def test_search_back_returns_to_all_photos_for_an_unscoped_search() -> None:
+    coordinator = _back_coordinator({"scope": "all"})
+
+    SearchCoordinator.on_search_back(coordinator)
+
+    assert coordinator._gallery_vm.opened == [("all", None)]
+
