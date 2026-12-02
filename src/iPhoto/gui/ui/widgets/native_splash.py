@@ -169,6 +169,10 @@ class _BITMAPINFO(ctypes.Structure):
     _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
 
 
+#: GDI family for the light wordmark. "Segoe UI" at weight 300 gives stems that
+#: render ~1.6x darker than the Qt card's ``QFont("Segoe UI", 46, Light)``.
+QT_LIGHT_FACE = "Segoe UI Light"
+
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 try:
@@ -796,8 +800,15 @@ class NativeSplash:
         key = (int(size), int(weight))
         font = self._font_cache.get(key)
         if font is None:
+            # ANTIALIASED_QUALITY (4) rather than the default ClearType: the Qt
+            # card renders greyscale antialiasing, and subpixel rendering here made
+            # every label look bolder than the reference. QT_LIGHT_FACE is a
+            # different family, not a weight of "Segoe UI": asking GDI for weight
+            # 300 gave synthetic semibold-looking stems that were 1.6x darker than
+            # the Qt wordmark.
+            face = QT_LIGHT_FACE if weight <= 300 else "Segoe UI"
             font = gdi32.CreateFontW(
-                -int(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI"
+                -int(size), 0, 0, 0, 400 if weight <= 300 else weight, 0, 0, 0, 0, 0, 0, 4, 0, face
             )
             self._font_cache[key] = font
         old = gdi32.SelectObject(hdc, font)
@@ -843,29 +854,27 @@ class NativeSplash:
             gdi32.SelectObject(hdc, old)
 
     def _draw_brand(self, hdc, letters: str, x: int, y: int, size: int, colour: int) -> int:
-        """Draw the wordmark letter by letter; returns the total advance width."""
+        """Draw the wordmark as one run; returns its advance width.
+
+        Letter-by-letter drawing was there to add tracking, which the reference
+        card does not use. It also made the wordmark heavier than the Qt one (the
+        letter boxes overlapped once the tracking went negative, so ClearType
+        blended the same edges twice) - one ``DrawTextW`` call matches the Qt
+        card, which also draws the string in a single pass.
+        """
 
         font, old = self._font(hdc, size, colour, weight=300)
         try:
-            cursor = x
-            # No extra tracking: the Qt card draws the wordmark as one run, and
-            # the 18 % gaps this used to add made the native wordmark a third
-            # wider than the reference.
-            gap = -int(size * 0.022)
-            for index, letter in enumerate(letters):
-                width = self._measure(hdc, letter)
-                rect = wintypes.RECT(
-                    cursor, y, cursor + width + gap, y + int(size * 1.2)
-                )
-                user32.DrawTextW(
-                    hdc,
-                    letter,
-                    -1,
-                    ctypes.byref(rect),
-                    _DT_LEFT | _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX,
-                )
-                cursor += width + gap
-            return cursor - x - gap
+            width = self._measure(hdc, letters)
+            rect = wintypes.RECT(x, y, x + width + int(size * 0.2), y + int(size * 1.2))
+            user32.DrawTextW(
+                hdc,
+                letters,
+                -1,
+                ctypes.byref(rect),
+                _DT_LEFT | _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX,
+            )
+            return width
         finally:
             gdi32.SelectObject(hdc, old)
 
@@ -905,7 +914,10 @@ class NativeSplash:
                 hdc,
                 "LOCAL LIBRARY",
                 pad,
-                header_y,
+                # The Qt card draws this label inside a 26 px rect and centres it,
+                # which lands it 8 px lower than the left label. Matching the
+                # reference card means matching that offset.
+                header_y + int(5.3 * s),
                 header_size,
                 colours["desc"],
                 align="right",
@@ -922,11 +934,11 @@ class NativeSplash:
             # that left a dangling handle in the cache and the wordmark then drew
             # nothing at all.
             _, old_font = self._font(hdc, brand_size, colours["brand"], weight=300)
-            brand_width = sum(self._measure(hdc, letter) for letter in brand)
+            brand_width = self._measure(hdc, brand)
             gdi32.SelectObject(hdc, old_font)
 
             brand_x = (self._w - brand_width) // 2
-            brand_y = int(122 * s)
+            brand_y = int(120.7 * s)
             words(hdc, brand, brand_x, brand_y, brand_size, colours["brand"])
 
             filled = int(brand_width * min(100.0, max(0.0, self._progress)) / 100.0)
