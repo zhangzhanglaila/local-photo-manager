@@ -357,6 +357,18 @@ into the photo folder.*
 
 ### Long-press preview
 
+- **Preview videos now play on the GPU surface, like the detail player.** The
+  long-press popup presented every frame through Qt's raster
+  `QGraphicsVideoItem`, which converts and paints each decoded frame on the GUI
+  thread. Measured on a 4K clip: the raster surface presented at ~15 fps with
+  stalls up to 142 ms, while the GPU surface (`VideoArea` →
+  `VideoRendererWidget`, the same renderer the detail view uses) delivered the
+  clip's full 30 fps. That is why double-click playback was smooth and long-press
+  playback periodically hitched, and why the hitch grew with resolution rather
+  than with clip length. `PREVIEW_WINDOW_USE_GPU_SURFACE` (default on) routes video
+  previews through `_RhiPreviewPopup`; set it to false to fall back to the old
+  surface. Verified on the 4K clip: `_using_rhi_popup=True`, 29 fps delivered, the
+  raster popup stays hidden.
 - **The long-press popup no longer blurs every video frame.** Why double-click
   playback felt smoother than a long press: the detail view plays through
   `VideoArea` (a `QRhiWidget`, GPU), while the long-press popup plays through

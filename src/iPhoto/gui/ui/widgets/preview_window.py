@@ -27,6 +27,7 @@ from ....config import (
     PREVIEW_WINDOW_CORNER_RADIUS,
     PREVIEW_WINDOW_DEFAULT_WIDTH,
     PREVIEW_WINDOW_MUTED,
+    PREVIEW_WINDOW_USE_GPU_SURFACE,
 )
 from ....utils.ffmpeg import cached_video_rotation, probe_video_rotation
 from ..media import MediaController, require_multimedia
@@ -682,7 +683,8 @@ class PreviewWindow(QWidget):
         self._last_show_args = (path, adjustments, trim_range_ms, adjusted_preview)
         self._media.unload()
         next_uses_rhi_popup = bool(
-            sys.platform == "darwin"
+            PREVIEW_WINDOW_USE_GPU_SURFACE
+            or sys.platform == "darwin"
             or adjusted_preview
             or trim_range_ms is not None
         )

@@ -93,6 +93,14 @@ VIDEO_MEMORY_CACHE_MAX_BYTES: Final[int] = 8 * 1024 * 1024
 # pause so that the last frame remains visible instead of flashing to black.
 VIDEO_COMPLETE_HOLD_BACKSTEP_MS: Final[int] = 80
 
+# Play long-press video previews through the same GPU surface the detail player
+# uses (``VideoArea`` / ``VideoRendererWidget``) instead of Qt's raster
+# ``QGraphicsVideoItem``. Measured on a 4K clip, the raster surface presents at
+# ~15 fps with 142 ms stalls (it converts and paints every frame on the GUI thread),
+# while the GPU surface keeps the clip's 30 fps — that is the "stutters mid-playback"
+# report. Set to false to fall back to the old surface.
+PREVIEW_WINDOW_USE_GPU_SURFACE: Final[bool] = True
+
 # Minimum interval between successive play_asset() calls.  Rapid key presses
 # (e.g. holding an arrow key) are coalesced so that only the last requested
 # row triggers the expensive load/play cycle.
