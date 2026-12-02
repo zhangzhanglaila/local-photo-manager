@@ -215,15 +215,15 @@ class SplashScreen(QWidget):
 
         # hairline track with the travelling dot
         track_y = self.height() - 84
-        track = QRectF(pad, track_y, width - 2 * pad, 2)
+        track = QRectF(pad, track_y, width - 2 * pad, 3)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(colours["track"]))
         painter.drawRect(track)
         filled_width = track.width() * self._progress / 100.0
         if filled_width > 0:
             painter.setBrush(QColor(colours["gold"]))
-            painter.drawRect(QRectF(track.left(), track.top(), filled_width, 2))
-            painter.drawEllipse(QPointF(track.left() + filled_width, track.top() + 1), 3, 3)
+            painter.drawRect(QRectF(track.left(), track.top(), filled_width, 3))
+            painter.drawEllipse(QPointF(track.left() + filled_width, track.center().y()), 3.5, 3.5)
 
         # metadata row: localised status on the left, percentage on the right
         painter.setFont(self._font_meta)

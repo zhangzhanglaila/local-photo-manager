@@ -204,8 +204,11 @@ into the photo folder.*
     the hairline carries a gold glint that travels along it (two-stop ramps either
     side of the highlight, clipped to the fill, two-second cycle — the peak moved
     74 → 176 px over 1.25 s in the measurement). A finished line never shines.
-  The hairline is also exactly two CSS pixels now (it was 2.67), and the light
-  theme's border is the reference's `#EAE2D3`.
+  The progress line is 3 CSS pixels (the reference's hairline is 2, which read as
+  too faint under the enlarged 80 px wordmark), its dot grew to 7 px and is now
+  centred on the line instead of offset 1 px up from its top edge — the offset was
+  invisible at 2 px and obvious at 3. The light theme's border is the reference's
+  `#EAE2D3`.
 - Progress is real rather than a sweeping animation: `gui/main.py` reports
   milestones to the splash (`正在初始化组件…`, `正在打开照片库…`, `正在加载照片…`),
   the Win32 card eases the number towards each milestone between stages, and the

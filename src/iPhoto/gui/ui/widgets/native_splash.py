@@ -104,8 +104,10 @@ SHADOW_MARGIN = 34.0
 BREATH_PERIOD_S = 9.0
 BREATH_FLOOR = 0.45
 
-#: Hairline track height in CSS pixels, as in the reference ("2px").
-TRACK_HEIGHT = 2.0
+#: Track height in CSS pixels. The reference draws a 2 px hairline; this card
+#: carries a 3 px line, because at 2 px the bar read as too faint under the
+#: large wordmark.
+TRACK_HEIGHT = 3.0
 #: Width of the highlight that sweeps along the finished part of the line while
 #: start-up is stuck, plus how long a stall has to last before it appears.
 SHINE_WIDTH = 46.0
@@ -1679,17 +1681,20 @@ class NativeSplash:
                 # a soft glint rather than a block sliding on the line.
                 if self._stalled(time.monotonic()) and filled_width > int(8 * s):
                     self._draw_shine(canvas, pad, filled_width, track_y, track_h, colours)
-                dot = max(5, int(6 * s))
+                dot = max(6, int(7 * s))
                 dot_x = pad + filled_width
+                # Centred on the *line*, not on its top edge: with a thicker track the
+                # old +1 px offset left the dot visibly high.
+                dot_y = track_y + track_h // 2
                 brush = gdi32.CreateSolidBrush(self._rgb(colours["gold"]))
                 old = gdi32.SelectObject(canvas, brush)
                 old_pen = gdi32.SelectObject(canvas, gdi32.GetStockObject(8))  # NULL_PEN
                 gdi32.Ellipse(
                     canvas,
                     dot_x - dot // 2,
-                    track_y - dot // 2 + max(1, int(s)),
+                    dot_y - dot // 2,
                     dot_x + dot // 2,
-                    track_y + dot // 2 + max(1, int(s)),
+                    dot_y + dot // 2,
                 )
                 gdi32.SelectObject(canvas, old_pen)
                 gdi32.SelectObject(canvas, old)
