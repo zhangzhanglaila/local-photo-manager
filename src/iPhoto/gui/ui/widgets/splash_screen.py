@@ -72,8 +72,8 @@ def _palette() -> dict:
 class SplashScreen(QWidget):
     """Frameless startup card; see the native splash for the full design."""
 
-    WIDTH = 640
-    HEIGHT = 380
+    WIDTH = 720
+    HEIGHT = 420
 
     def __init__(self) -> None:
         super().__init__(
@@ -89,16 +89,16 @@ class SplashScreen(QWidget):
         self._progress = 0.0
         self._status = "正在启动…"
 
-        self._font_header = QFont("Segoe UI", 7)
+        self._font_header = QFont("Segoe UI", 8)
         self._font_header.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.4)
-        self._font_status = QFont("Segoe UI", 7)
+        self._font_status = QFont("Segoe UI", 8)
         self._font_status.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.8)
-        self._font_brand = QFont("Segoe UI", 46)
+        self._font_brand = QFont("Segoe UI", 54)
         self._font_brand.setWeight(QFont.Weight.Light)
         self._font_meta = QFont("Segoe UI", 8)
-        self._font_percent = QFont("Segoe UI", 13)
+        self._font_percent = QFont("Segoe UI", 11)
         self._font_percent.setWeight(QFont.Weight.Light)
-        self._font_symbol = QFont("Segoe UI", 7)
+        self._font_symbol = QFont("Segoe UI", 8)
 
         self._center()
 
@@ -163,15 +163,15 @@ class SplashScreen(QWidget):
             self.width() * 0.46 * 0.62,
         )
 
-        pad = 40
+        pad = 54
         width = self.width()
 
         # header
         painter.setFont(self._font_header)
         painter.setPen(QColor(colours["desc"]))
-        painter.drawText(pad, 34, "IPHOTO")
+        painter.drawText(pad, 64, "IPHOTO")
         painter.drawText(
-            QRectF(width - pad - 220, 26, 220, 18),
+            QRectF(width - pad - 220, 54, 220, 18),
             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
             "LOCAL LIBRARY",
         )
@@ -183,7 +183,7 @@ class SplashScreen(QWidget):
         brand_metrics = QFontMetrics(self._font_brand)
         brand_width = brand_metrics.horizontalAdvance(brand)
         brand_x = (width - brand_width) / 2.0
-        brand_baseline = self.height() * 0.48
+        brand_baseline = self.height() * 0.46
         brand_rect = QRectF(
             brand_x,
             brand_baseline - brand_metrics.ascent(),
@@ -208,13 +208,13 @@ class SplashScreen(QWidget):
         painter.setFont(self._font_status)
         painter.setPen(QColor(colours["desc"]))
         painter.drawText(
-            QRectF(pad, brand_baseline + 18, width - 2 * pad, 20),
+            QRectF(pad, 240, width - 2 * pad, 20),
             int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
             _status_english(self._status),
         )
 
         # hairline track with the travelling dot
-        track_y = self.height() - 62
+        track_y = self.height() - 84
         track = QRectF(pad, track_y, width - 2 * pad, 2)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(colours["track"]))
@@ -241,14 +241,14 @@ class SplashScreen(QWidget):
         right = width - pad
         painter.setPen(QColor(colours["gold"]))
         painter.drawText(
-            QRectF(right - symbol_width - number_width, track_y + 8, number_width, 22),
+            QRectF(right - symbol_width - number_width, track_y + 6, number_width, 22),
             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
             percent_text,
         )
         painter.setFont(self._font_symbol)
         painter.setPen(QColor(colours["desc"]))
         painter.drawText(
-            QRectF(right - symbol_width, track_y + 14, symbol_width, 16),
+            QRectF(right - symbol_width, track_y + 13, symbol_width, 16),
             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
             "%",
         )

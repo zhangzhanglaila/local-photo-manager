@@ -87,6 +87,37 @@ def test_ambient_glow_breathes_over_nine_seconds(qapp) -> None:
     assert max(samples) - min(samples) > 0.5, "the breath has to be visible"
 
 
+def test_drop_shadow_surrounds_the_card_without_touching_it(qapp) -> None:
+    """The shadow is a separate layered bitmap, so its alpha has to be exact."""
+
+    pytest.importorskip("numpy", reason="the shadow is blurred with numpy")
+
+    splash = native_splash.NativeSplash()
+    splash._scale = 1.0
+    splash._colors = native_splash.LIGHT
+    canvas_w, canvas_h, pixels = splash._shadow_bitmap(720, 420)
+
+    margin = int(native_splash.SHADOW_MARGIN)
+    assert (canvas_w, canvas_h) == (720 + margin * 2, 420 + margin * 2)
+    assert len(pixels) == canvas_w * canvas_h * 4
+
+    def alpha(x: int, y: int) -> int:
+        return pixels[(y * canvas_w + x) * 4 + 3]
+
+    middle_x = margin + 360
+    # Nothing under the card itself: the card is opaque and covers that area.
+    assert alpha(middle_x, margin + 210) == 0
+
+    below = alpha(middle_x, margin + 420 + 4)
+    above = alpha(middle_x, margin - 4)
+    assert below > 0, "the shadow has to show under the card"
+    # The reference's shadow is offset 12 px down, so it is stronger below.
+    assert below > above
+    # …and it fades out completely before the reserved margin ends.
+    assert alpha(2, 2) == 0
+    assert alpha(canvas_w - 2, canvas_h - 2) == 0
+
+
 def test_waiting_shine_only_appears_after_a_stall(qapp) -> None:
     """Half a second without movement turns the line's highlight on."""
 

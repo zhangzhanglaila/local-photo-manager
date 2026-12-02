@@ -26,6 +26,11 @@ _WS_POPUP = 0x80000000
 _WS_VISIBLE = 0x10000000
 _WS_EX_TOPMOST = 0x00000008
 _WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_LAYERED = 0x00080000
+_WS_EX_TRANSPARENT = 0x00000020
+_WS_EX_NOACTIVATE = 0x08000000
+_SWP_NOACTIVATE = 0x0010
+_ULW_ALPHA = 0x00000002
 _CS_HREDRAW = 0x0002
 _CS_VREDRAW = 0x0001
 _DT_LEFT = 0x0000
@@ -42,11 +47,14 @@ _WM_CLOSE = 0x0010
 _WM_TIMER = 0x0113
 #: Posted by :meth:`NativeSplash.set_progress` from the main thread.
 _WM_STATE = 0x0400 + 1
+#: Private: build the drop shadow once the card has been painted at least once.
+_WM_SHADOW = 0x0400 + 2
 #: MAKEINTRESOURCE ids; the arrow and the hourglass are used to prove which one
 #: Windows would show over the card.
 _IDC_ARROW = 32512
 _IDC_WAIT = 32514
 _SW_SHOW = 5
+_SW_SHOWNOACTIVATE = 4
 _HWND_TOPMOST = -1
 _SWP_NOMOVE = 0x0002
 _SWP_NOSIZE = 0x0001
@@ -57,9 +65,37 @@ _TIMER_MS = 33
 _GRADIENT_FILL_RECT_H = 0
 _GRADIENT_FILL_RECT_V = 1
 
-WIDTH = 640
-HEIGHT = 380
+WIDTH = 720
+HEIGHT = 420
 CORNER_RADIUS = 18
+
+#: Layout in CSS pixels, multiplied by the DPI scale at paint time. The numbers are
+#: the reference card's own (720x420 shell, 54 px padding), which is why the card
+#: came out of a 640x380 / 40 px layout that hugged its edges: every element sat
+#: closer to the border than the reference's flex layout puts it.
+PAD = 54
+HEADER_SIZE = 10.0
+#: Box top for the header row; the 10 px line is centred in a 16 px box, so its
+#: centre lands at 60 - the reference's header row centre (54 + half a line).
+HEADER_Y = 52
+BRAND_SIZE = 72.0
+#: Box top for the wordmark. ``DrawTextW`` centres the 72 px line in a 1.2x box,
+#: which puts the glyph tops at ~144, where the reference's centred block starts.
+BRAND_Y = 136
+STATUS_SIZE = 10.0
+STATUS_Y = 240
+#: Track top = HEIGHT - TRACK_BOTTOM_GAP; the reference's footer ends at 54 px from
+#: the bottom edge and is 30 px tall.
+TRACK_BOTTOM_GAP = 84
+META_GAP = 12
+META_SIZE = 11.0
+NUMBER_SIZE = 15.0
+SYMBOL_SIZE = 10.0
+
+#: Room reserved around the card for its drop shadow, in CSS pixels. The reference
+#: stacks ``0 12px 28px`` and ``0 3px 10px`` under the card; a 28 px blur reaches
+#: ~1.5 sigma, so 34 px of margin holds the whole tail (12 px lower is the offset).
+SHADOW_MARGIN = 34.0
 
 #: The reference card lets its ambient glow breathe for nine seconds, fading the
 #: halo between 15 % and 30 % of its tint. The halo here is stronger than that
@@ -85,6 +121,9 @@ LIGHT = {
     "gold": 0xA88C64,
     "gold_light": 0xC3AA87,
     "gold_dark": 0x7C6340,
+    # (tint, alpha of the 28 px layer, alpha of the 10 px layer): the reference's
+    # gold-tinted ``0 12px 28px`` + ``0 3px 10px``.
+    "shadow": (0xA88C64, 0.12, 0.06),
 }
 
 DARK = {
@@ -97,6 +136,7 @@ DARK = {
     "gold": 0xCCA87A,
     "gold_light": 0xE5D2B8,
     "gold_dark": 0x997750,
+    "shadow": (0x000000, 0.45, 0.25),
 }
 
 #: Chinese statuses reported by ``gui/main.py`` mapped to the English caps line
@@ -226,11 +266,21 @@ user32.SetTimer.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.UINT, ctypes.
 user32.KillTimer.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-user32.SetWindowPos.argtypes = [
-    wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+user32.SetWindowPos.argtypes = [    wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
     ctypes.c_int, ctypes.c_int, wintypes.UINT,
 ]
 user32.DestroyWindow.argtypes = [wintypes.HWND]
+user32.UpdateLayeredWindow.argtypes = [
+    wintypes.HWND,
+    wintypes.HDC,
+    ctypes.POINTER(wintypes.POINT),
+    ctypes.POINTER(_SIZE),
+    wintypes.HDC,
+    ctypes.POINTER(wintypes.POINT),
+    wintypes.COLORREF,
+    ctypes.POINTER(_BLENDFUNCTION),
+    wintypes.DWORD,
+]
 gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
 gdi32.CreatePen.restype = wintypes.HPEN
@@ -405,6 +455,10 @@ class NativeSplash:
         self._ready = threading.Event()
         self._wndproc = _WNDPROC(self._on_message)
         self._class_name = "iPhotoNativeSplash"
+        #: Layered window under the card that carries its drop shadow.
+        self._shadow_hwnd: Optional[int] = None
+        self._shadow_class = "iPhotoNativeSplashShadow"
+        self._shadow_proc = _WNDPROC(self._on_shadow_message)
         self._scale = 1.0
         self._w = WIDTH
         self._h = HEIGHT
@@ -639,7 +693,206 @@ class NativeSplash:
         self._build_background()
         user32.SetTimer(self._hwnd, _TIMER_ID, _TIMER_MS, None)
 
+        # The shadow is built on a queued message, not here: blurring it needs
+        # numpy, whose import costs ~100 ms, and doing that before the message loop
+        # starts would delay the first paint of the card - the one thing this
+        # splash exists to avoid.
+        self._card_rect = (
+            area_x + (area_w - width) // 2,
+            area_y + (area_h - height) // 2,
+            width,
+            height,
+        )
+        user32.PostMessageW(self._hwnd, _WM_SHADOW, 0, 0)
+
+    def _on_shadow_message(self, hwnd, msg, wparam, lparam):
+        """The shadow window draws nothing: its pixels were pushed once."""
+
+        return user32.DefWindowProcW(
+            wintypes.HWND(hwnd),
+            wintypes.UINT(msg),
+            wintypes.WPARAM(wparam),
+            wintypes.LPARAM(lparam),
+        )
+
     # ------------------------------------------------------------ background
+    def _create_shadow_window(self, x: int, y: int, width: int, height: int) -> None:
+        """Put the reference's soft drop shadow behind the card.
+
+        GDI cannot paint outside a window's region, and a plain popup window has no
+        per-pixel alpha, so the shadow is a second, *layered* window sitting under
+        the card: its pixels carry their own alpha and the desktop shows through the
+        soft edges. The bitmap is blurred once and then never touched again, so the
+        card's own paint path stays exactly as it was (no per-frame cost, and no
+        chance of reintroducing the double image the animated version had).
+        """
+
+        if msimg32 is None:  # pragma: no cover - defensive
+            return
+        payload = self._shadow_bitmap(width, height)
+        if payload is None:
+            return
+        shadow_w, shadow_h, pixels = payload
+        margin = int(SHADOW_MARGIN * self._scale)
+
+        instance = ctypes.windll.kernel32.GetModuleHandleW(None)
+        wc = _WNDCLASS()
+        wc.lpfnWndProc = ctypes.cast(self._shadow_proc, ctypes.c_void_p)
+        wc.hInstance = instance
+        wc.lpszClassName = self._shadow_class
+        user32.RegisterClassW(ctypes.byref(wc))
+        hwnd = user32.CreateWindowExW(
+            _WS_EX_LAYERED
+            | _WS_EX_TOPMOST
+            | _WS_EX_TOOLWINDOW
+            | _WS_EX_TRANSPARENT
+            | _WS_EX_NOACTIVATE,
+            self._shadow_class,
+            "iPhoto",
+            _WS_POPUP,
+            x - margin,
+            y - margin,
+            shadow_w,
+            shadow_h,
+            None,
+            None,
+            instance,
+            None,
+        )
+        if not hwnd:
+            return
+
+        screen = user32.GetDC(None)
+        memdc = gdi32.CreateCompatibleDC(screen)
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = shadow_w
+        bmi.bmiHeader.biHeight = -shadow_h
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = 0  # BI_RGB
+        bits = ctypes.c_void_p()
+        bitmap = gdi32.CreateDIBSection(screen, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if bitmap and bits:
+            ctypes.memmove(bits, pixels, len(pixels))
+            gdi32.SelectObject(memdc, bitmap)
+            destination = wintypes.POINT(x - margin, y - margin)
+            size = _SIZE(shadow_w, shadow_h)
+            source = wintypes.POINT(0, 0)
+            blend = _BLENDFUNCTION(0, 0, 255, 1)
+            user32.UpdateLayeredWindow(
+                hwnd,
+                screen,
+                ctypes.byref(destination),
+                ctypes.byref(size),
+                memdc,
+                ctypes.byref(source),
+                0,
+                ctypes.byref(blend),
+                _ULW_ALPHA,
+            )
+            gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(memdc)
+        user32.ReleaseDC(None, screen)
+
+        # A layered window stays hidden until it is shown explicitly; without this
+        # the shadow bitmap was pushed to a window nobody could see.
+        user32.ShowWindow(hwnd, _SW_SHOWNOACTIVATE)
+        # Directly below the card in z-order, without stealing focus.
+        user32.SetWindowPos(
+            hwnd,
+            self._hwnd,
+            0,
+            0,
+            0,
+            0,
+            _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE,
+        )
+        self._shadow_hwnd = hwnd
+
+    def _shadow_bitmap(self, width: int, height: int) -> tuple[int, int, bytes] | None:
+        """Blur the card's rounded rect twice and return premultiplied BGRA pixels."""
+
+        try:
+            import numpy as np
+        except ImportError:  # pragma: no cover - numpy ships with the app
+            return None
+
+        scale = self._scale
+        margin = int(SHADOW_MARGIN * scale)
+        canvas_w, canvas_h = width + margin * 2, height + margin * 2
+        radius = int(CORNER_RADIUS * scale)
+
+        mask = np.zeros((canvas_h, canvas_w), dtype=np.float32)
+        mask[margin : margin + height, margin : margin + width] = 1.0
+        # Carve the four corners so the shadow follows the card's rounded shape.
+        if radius > 0:
+            for cy in range(radius):
+                for cx in range(radius):
+                    if (cx - radius) ** 2 + (cy - radius) ** 2 > radius * radius:
+                        for base_y, base_x in (
+                            (margin, margin),
+                            (margin, margin + width - radius),
+                            (margin + height - radius, margin),
+                            (margin + height - radius, margin + width - radius),
+                        ):
+                            mask[base_y + cy, base_x + cx] = 0.0
+
+        def shift(source, dy: int):
+            out = np.zeros_like(source)
+            if dy >= 0:
+                out[dy:, :] = source[: source.shape[0] - dy, :]
+            else:
+                out[:dy, :] = source[-dy:, :]
+            return out
+
+        def blur(source, box_radius: int):
+            if box_radius <= 0:
+                return source
+            kernel = 2 * box_radius + 1
+            padded = np.pad(source, ((0, 0), (box_radius, box_radius)))
+            cumulative = np.cumsum(padded, axis=1, dtype=np.float32)
+            cumulative = np.concatenate(
+                [np.zeros((cumulative.shape[0], 1), dtype=np.float32), cumulative], axis=1
+            )
+            horizontal = (cumulative[:, kernel:] - cumulative[:, :-kernel]) / kernel
+            padded = np.pad(horizontal, ((box_radius, box_radius), (0, 0)))
+            cumulative = np.cumsum(padded, axis=0, dtype=np.float32)
+            cumulative = np.concatenate(
+                [np.zeros((1, cumulative.shape[1]), dtype=np.float32), cumulative], axis=0
+            )
+            return (cumulative[kernel:, :] - cumulative[:-kernel, :]) / kernel
+
+        tint, far_alpha, near_alpha = self._colors["shadow"]
+        # CSS blur radius ~ 2 sigma; three box blurs approximate a gaussian, so a
+        # box of radius r carries sigma^2 = ((2r+1)^2 - 1) / 12 per pass.
+        def sigma_radius(css_blur: float) -> int:
+            sigma = css_blur / 2.0
+            variance = (sigma * sigma) / 3.0
+            return max(1, int(round((math.sqrt(variance * 12.0 + 1.0) - 1.0) / 2.0)))
+
+        far = shift(mask, int(12 * scale))
+        far = blur(blur(blur(far, sigma_radius(28 * scale)), sigma_radius(28 * scale)), sigma_radius(28 * scale))
+        near = shift(mask, int(3 * scale))
+        near = blur(blur(blur(near, sigma_radius(10 * scale)), sigma_radius(10 * scale)), sigma_radius(10 * scale))
+
+        # Both layers are shadows of the same shape: layering them means the second
+        # only adds where the first is not already opaque.
+        alpha = np.clip(far * far_alpha + near * near_alpha * (1.0 - far * far_alpha), 0.0, 0.94)
+        # The card itself covers this area, so its alpha does not matter; keeping it
+        # clear avoids a dark ring when the card's rounded region is applied.
+        alpha[margin : margin + height, margin : margin + width] *= 0.0
+
+        red = (tint >> 16) & 0xFF
+        green = (tint >> 8) & 0xFF
+        blue = tint & 0xFF
+        bgra = np.empty((canvas_h, canvas_w, 4), dtype=np.uint8)
+        bgra[..., 0] = (blue * alpha).astype(np.uint8)
+        bgra[..., 1] = (green * alpha).astype(np.uint8)
+        bgra[..., 2] = (red * alpha).astype(np.uint8)
+        bgra[..., 3] = (alpha * 255.0).astype(np.uint8)
+        return canvas_w, canvas_h, bgra.tobytes()
+
     def _build_background(self) -> None:
         """Pre-render the gradient, the soft glow and the border once.
 
@@ -947,8 +1200,8 @@ class NativeSplash:
         """
 
         s = self._scale
-        pad = int(40 * s)
-        track_y = self._h - int(62 * s)
+        pad = int(PAD * s)
+        track_y = self._h - int(TRACK_BOTTOM_GAP * s)
         top = track_y - int(12 * s)
         bottom = min(self._h, track_y + int(46 * s))
         return wintypes.RECT(pad - int(8 * s), top, self._w - pad + int(8 * s), bottom)
@@ -1003,6 +1256,14 @@ class NativeSplash:
         if msg == _WM_PAINT:
             self._paint(hwnd)
             return 0
+        if msg == _WM_SHADOW:
+            rect = getattr(self, "_card_rect", None)
+            if rect and not self._shadow_hwnd:
+                try:
+                    self._create_shadow_window(*rect)
+                except Exception:  # noqa: BLE001 - the card must survive it
+                    self._shadow_hwnd = None
+            return 0
         if msg == _WM_STATE:
             # A stage change can touch any text, so redraw everything; this happens
             # a handful of times per start-up, unlike the per-frame progress step.
@@ -1047,6 +1308,12 @@ class NativeSplash:
             user32.DestroyWindow(hwnd)
             return 0
         if msg == _WM_DESTROY:
+            if self._shadow_hwnd:
+                try:
+                    user32.DestroyWindow(self._shadow_hwnd)
+                except OSError:
+                    pass
+                self._shadow_hwnd = None
             self._release_background()
             user32.PostQuitMessage(0)
             return 0
@@ -1314,13 +1581,11 @@ class NativeSplash:
             # frames drew the text somewhere else than the final position, which
             # read as a double image ("重影"), and it made two launches look
             # different depending on how quickly the first paint arrived.
-            pad = int(40 * s)
+            pad = int(PAD * s)
 
             # --- header: product tag on the left, build channel on the right
-            # Sizes and offsets follow the Qt card (7 pt labels, 34 px baseline,
-            # 46 pt wordmark, 7 pt status), so both renderers draw the same card.
-            header_size = max(9, int(9.33 * s))
-            header_y = int(23.4 * s)
+            header_size = max(9, int(HEADER_SIZE * s))
+            header_y = int(HEADER_Y * s)
             self._draw_text(
                 canvas, "IPHOTO", pad, header_y, header_size, colours["desc"], spaced=True
             )
@@ -1328,10 +1593,10 @@ class NativeSplash:
                 canvas,
                 "LOCAL LIBRARY",
                 pad,
-                # The Qt card draws this label inside a 26 px rect and centres it,
-                # which lands it 8 px lower than the left label. Matching the
-                # reference card means matching that offset.
-                header_y + int(5.3 * s),
+                # Both labels share one baseline: the reference puts them in a single
+                # flex row, and the old 5 px offset only existed to chase the Qt
+                # card's separate rects.
+                header_y,
                 header_size,
                 colours["desc"],
                 align="right",
@@ -1341,7 +1606,7 @@ class NativeSplash:
 
             # --- centre: wordmark that fills with gold as start-up advances
             brand = "iPhoto"
-            brand_size = max(24, int(62.67 * s))
+            brand_size = max(24, int(BRAND_SIZE * s))
             words = self._draw_brand  # local alias for readability
             # Measure first: the fill clip needs the wordmark's span. ``_font``
             # hands back a *cached* font, so it must not be deleted here: doing
@@ -1352,7 +1617,7 @@ class NativeSplash:
             gdi32.SelectObject(canvas, old_font)
 
             brand_x = (self._w - brand_width) // 2
-            brand_y = int(120.7 * s)
+            brand_y = int(BRAND_Y * s)
             # Remembered so a progress step can invalidate exactly the strip the
             # gold fill is about to advance over (see ``_invalidate_progress``).
             self._brand_box = (brand_x, brand_y, brand_width, brand_size)
@@ -1381,8 +1646,8 @@ class NativeSplash:
                 canvas,
                 english,
                 pad,
-                int(202.7 * s),
-                max(9, int(9.33 * s)),
+                int(STATUS_Y * s),
+                max(9, int(STATUS_SIZE * s)),
                 colours["desc"],
                 align="center",
                 right=self._w - pad,
@@ -1390,7 +1655,7 @@ class NativeSplash:
             )
 
             # --- footer: hairline track, gold fill, travelling dot, percent
-            track_y = self._h - int(62 * s)
+            track_y = self._h - int(TRACK_BOTTOM_GAP * s)
             # Exactly two CSS pixels, like the reference: the card reads as a
             # hairline rather than a bar, which is a large part of its restraint.
             track_h = max(2, int(round(TRACK_HEIGHT * s)))
@@ -1430,15 +1695,15 @@ class NativeSplash:
                 gdi32.SelectObject(canvas, old)
                 gdi32.DeleteObject(brush)
 
-            meta_y = track_y + int(14 * s)
+            meta_y = track_y + int(META_GAP * s)
             self._draw_text(
-                canvas, status.rstrip("…"), pad, meta_y, int(11 * s), colours["desc"]
+                canvas, status.rstrip("…"), pad, meta_y, int(META_SIZE * s), colours["desc"]
             )
 
             percent_text = str(int(round(percent)))
             symbol = "%"
-            number_size = int(17 * s)
-            symbol_size = int(10 * s)
+            number_size = int(NUMBER_SIZE * s)
+            symbol_size = int(SYMBOL_SIZE * s)
             font, old = self._font(canvas, number_size, colours["gold"], weight=300)
             number_width = self._measure(canvas, percent_text)
             gdi32.SelectObject(canvas, old)
@@ -1451,11 +1716,15 @@ class NativeSplash:
             # bottom) while the percent sign stays flat grey, exactly as in the
             # reference card; a flat gold number was the most visible difference
             # left in the footer.
+            #
+            # The reference sets the number 15 px and the sign 10 px on a shared
+            # baseline; centring the number's 1.6x box on the metadata row and
+            # nudging it up by the size difference puts both baselines together.
             self._draw_gradient_text(
                 canvas,
                 percent_text,
                 number_x,
-                meta_y - int(8 * s),
+                meta_y - int(4 * s),
                 number_size,
                 colours["gold_light"],
                 colours["gold"],

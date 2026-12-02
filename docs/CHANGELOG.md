@@ -163,6 +163,24 @@ into the photo folder.*
   letter-fill wordmark and a muted all-caps status line over the localised one.
   Both implementations were rebuilt: the Win32 card (painted before Qt loads)
   and the Qt fallback.
+- **The card now floats.** It had no shadow at all: GDI cannot paint outside a
+  window region and a plain popup has no per-pixel alpha, so the card sat on the
+  desktop with a hard edge. The shadow is a second, *layered* window
+  (`WS_EX_LAYERED`, click-through, no-activate) tucked directly below the card,
+  holding one pre-blurred bitmap of the reference's stacked
+  `0 12px 28px rgba(168,140,100,.12)` + `0 3px 10px rgba(168,140,100,.06)`
+  (black at .45/.25 in the dark theme). Blurring it needs numpy, so it is built on
+  a queued message *after* the card's first paint — importing numpy up front would
+  have delayed the one frame this splash exists to show. Measured on the desktop:
+  `#FAF9F7` just outside the left edge against `#FFFFFF` further out, and
+  `#F7F4F1` below the card where the 12 px offset lands.
+- **The card is the reference's size.** It was 640x380 with 40 px padding, which
+  put every element closer to the border than the reference's 720x420 / 54 px
+  layout: the header sat 6.8 % of the height from the top edge instead of 14 %.
+  All metrics are named constants now, and the rendered ink lands where the
+  reference's flex layout puts it: header rows 57–63, wordmark 155–208, status
+  245–251, hairline 336, metadata 352–362 (720x420). The Qt fallback splash follows
+  the same numbers.
 - Three details of that reference were still missing from the Win32 card, and they
   are the ones that make it feel crafted rather than drawn:
   - **The ambient halo breathes.** The reference fades its glow on a nine-second
