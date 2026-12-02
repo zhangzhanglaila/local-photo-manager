@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from typing import Iterable, Sequence
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from ....i18n import tr
 from ..icon import load_icon
+from ..palette import css_colors
 
 _SIMILAR_THUMB_SIZE = 44
 _MAX_HISTORY = 9
@@ -119,15 +121,34 @@ class SearchPopup(QFrame):
         self.setObjectName("searchPopup")
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._applying_style = False
+        self._style_palette_key = None
+        self._apply_style()
+
+    def _apply_style(self) -> None:
+        # The application palette: a child widget's own palette is resolved
+        # towards its background role and does not carry the theme's roles.
+        app = QApplication.instance()
+        colours = css_colors(app.palette() if app is not None else self.palette())
+        self._style_palette_key = (
+            app.palette().cacheKey() if app is not None else self.palette().cacheKey()
+        )
+        self._applying_style = True
+        try:
+            self._set_style(colours)
+        finally:
+            self._applying_style = False
+
+    def _set_style(self, colours: dict[str, str]) -> None:
         self.setStyleSheet(
             "QFrame#searchPopup {"
-            "  background: palette(base);"
-            "  border: 1px solid palette(mid);"
+            f"  background: {colours['base']};"
+            f"  border: 1px solid {colours['mid']};"
             "  border-radius: 12px;"
             "}"
             "QFrame#searchPopup QLabel { border: none; background: transparent; }"
             "QLabel#popupSection {"
-            "  color: palette(placeholder-text);"
+            f"  color: {colours['muted']};"
             "  font-size: 12px;"
             "}"
             "QPushButton#scopeButton {"
@@ -135,31 +156,37 @@ class SearchPopup(QFrame):
             "  background: transparent;"
             "  border-radius: 8px;"
             "  padding: 6px 12px;"
-            "  color: palette(text);"
+            f"  color: {colours['text']};"
             "  font-size: 13px;"
             "}"
-            "QPushButton#scopeButton:hover { background: palette(midlight); }"
+            "QPushButton#scopeButton:hover {"
+            f"  background: {colours['hover']};"
+            "}"
             "QPushButton#scopeButton:checked {"
-            "  background: palette(base);"
-            "  border: 1px solid palette(mid);"
+            f"  background: {colours['raised']};"
+            f"  border: 1px solid {colours['mid']};"
             "}"
             "QPushButton#historyChip {"
-            "  background: palette(midlight);"
+            f"  background: {colours['midlight']};"
             "  border: none;"
             "  border-radius: 6px;"
             "  padding: 6px 10px;"
-            "  color: palette(text);"
+            f"  color: {colours['text']};"
             "  font-size: 13px;"
             "}"
-            "QPushButton#historyChip:hover { background: palette(mid); }"
+            "QPushButton#historyChip:hover {"
+            f"  background: {colours['mid']};"
+            "}"
             "QPushButton#popupLink {"
             "  border: none;"
             "  background: transparent;"
-            "  color: palette(placeholder-text);"
+            f"  color: {colours['muted']};"
             "  font-size: 12px;"
             "  padding: 0;"
             "}"
-            "QPushButton#popupLink:hover { color: palette(highlight); }"
+            "QPushButton#popupLink:hover {"
+            f"  color: {colours['accent']};"
+            "}"
             "QPushButton#similarThumb {"
             "  border: none;"
             "  background: transparent;"
@@ -249,6 +276,16 @@ class SearchPopup(QFrame):
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        if event.type() == QEvent.Type.PaletteChange:
+            app = QApplication.instance()
+            key = app.palette().cacheKey() if app is not None else self.palette().cacheKey()
+            # Guarded: applying a sheet delivers PaletteChange again, which recursed
+            # until the interpreter aborted.
+            if not self._applying_style and key != self._style_palette_key:
+                self._apply_style()
+        super().changeEvent(event)
+
     def current_scope(self) -> str:
         return self._scope
 

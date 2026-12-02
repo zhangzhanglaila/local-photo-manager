@@ -149,29 +149,69 @@ class ThemeManager(QObject):
         if not app:
             return
 
+        # Start from the *system* palette and override every role the themes use.
+        # Leaving roles untouched kept the light defaults in dark mode, which is
+        # why widgets styled with palette(midlight)/palette(mid) - the search
+        # popup chips, its section labels, the sidebar hover - showed near-white
+        # patches on a dark window.
         palette = QPalette()
-        palette.setColor(QPalette.ColorRole.Window, colors.window_background)
-        palette.setColor(QPalette.ColorRole.WindowText, colors.text_primary)
-        palette.setColor(QPalette.ColorRole.Base, colors.window_background)
-        palette.setColor(QPalette.ColorRole.AlternateBase, colors.window_background)
-        palette.setColor(QPalette.ColorRole.ToolTipBase, colors.window_background)
-        palette.setColor(QPalette.ColorRole.ToolTipText, colors.text_primary)
-        palette.setColor(QPalette.ColorRole.Text, colors.text_primary)
-        palette.setColor(QPalette.ColorRole.Button, colors.window_background)
-        palette.setColor(QPalette.ColorRole.ButtonText, colors.text_primary)
-        palette.setColor(QPalette.ColorRole.BrightText, Qt.GlobalColor.white)
-        palette.setColor(QPalette.ColorRole.Link, colors.accent_color)
-        palette.setColor(QPalette.ColorRole.Highlight, colors.accent_color)
-        palette.setColor(QPalette.ColorRole.HighlightedText, Qt.GlobalColor.white)
+        dark = colors.is_dark
+        surface = colors.window_background
+        # Input fields sit a step away from the window so they read as fields even
+        # when they are not focused.
+        base = self._mix(surface, QColor("#000000") if dark else QColor("#FFFFFF"), 0.25)
+        raised = self._mix(surface, QColor("#FFFFFF") if dark else QColor("#000000"), 0.06)
+        mid = self._mix(surface, QColor("#FFFFFF") if dark else QColor("#000000"), 0.16)
+        midlight = self._mix(surface, QColor("#FFFFFF") if dark else QColor("#000000"), 0.09)
+        dark_step = self._mix(surface, QColor("#000000") if dark else QColor("#FFFFFF"), 0.22)
+        light_step = self._mix(surface, QColor("#FFFFFF") if dark else QColor("#000000"), 0.22)
+        shadow = QColor("#000000")
+
+        for group in (
+            QPalette.ColorGroup.Active,
+            QPalette.ColorGroup.Inactive,
+            QPalette.ColorGroup.Disabled,
+        ):
+            palette.setColor(group, QPalette.ColorRole.Window, surface)
+            palette.setColor(group, QPalette.ColorRole.WindowText, colors.text_primary)
+            palette.setColor(group, QPalette.ColorRole.Base, base)
+            palette.setColor(group, QPalette.ColorRole.AlternateBase, raised)
+            palette.setColor(group, QPalette.ColorRole.ToolTipBase, raised)
+            palette.setColor(group, QPalette.ColorRole.ToolTipText, colors.text_primary)
+            palette.setColor(group, QPalette.ColorRole.Text, colors.text_primary)
+            palette.setColor(group, QPalette.ColorRole.PlaceholderText, colors.text_secondary)
+            palette.setColor(group, QPalette.ColorRole.Button, surface)
+            palette.setColor(group, QPalette.ColorRole.ButtonText, colors.text_primary)
+            palette.setColor(group, QPalette.ColorRole.BrightText, Qt.GlobalColor.white)
+            palette.setColor(group, QPalette.ColorRole.Link, colors.accent_color)
+            palette.setColor(group, QPalette.ColorRole.Highlight, colors.accent_color)
+            palette.setColor(group, QPalette.ColorRole.HighlightedText, Qt.GlobalColor.white)
+            palette.setColor(group, QPalette.ColorRole.Mid, mid)
+            palette.setColor(group, QPalette.ColorRole.Midlight, midlight)
+            palette.setColor(group, QPalette.ColorRole.Dark, dark_step)
+            palette.setColor(group, QPalette.ColorRole.Light, light_step)
+            palette.setColor(group, QPalette.ColorRole.Shadow, shadow)
 
         # Disabled colors
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, colors.text_disabled)
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, colors.text_disabled)
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, colors.text_disabled)
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.PlaceholderText, colors.text_disabled)
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight, colors.text_disabled)
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, colors.window_background)
 
         app.setPalette(palette)
+
+    @staticmethod
+    def _mix(first: QColor, second: QColor, ratio: float) -> QColor:
+        """Blend two colours; ``ratio`` 0 keeps *first*, 1 returns *second*."""
+
+        ratio = max(0.0, min(1.0, ratio))
+        return QColor(
+            round(first.red() * (1 - ratio) + second.red() * ratio),
+            round(first.green() * (1 - ratio) + second.green() * ratio),
+            round(first.blue() * (1 - ratio) + second.blue() * ratio),
+        )
 
 
 __all__ = ["ThemeManager", "ThemeColors", "LIGHT_THEME", "DARK_THEME"]

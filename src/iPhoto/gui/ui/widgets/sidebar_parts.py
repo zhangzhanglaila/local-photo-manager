@@ -35,7 +35,6 @@ from ..palette import (
     SIDEBAR_LEFT_PADDING,
     SIDEBAR_ROW_HEIGHT,
     SIDEBAR_ROW_RADIUS,
-    SIDEBAR_SELECTED_BACKGROUND,
 )
 
 
@@ -215,7 +214,14 @@ class _SidebarFooterRow(QWidget):
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(SIDEBAR_SELECTED_BACKGROUND))
+            # A tint of the text colour over the window colour rather than the
+            # flat SIDEBAR_SELECTED_BACKGROUND: that constant is a light-theme
+            # grey, so hovering this row painted a bright pill on the dark sidebar
+            # while the album rows (which take their highlight from the palette)
+            # looked right.
+            tint = QColor(self.palette().color(QPalette.ColorRole.WindowText))
+            tint.setAlpha(22)
+            painter.setBrush(tint)
             painter.drawRoundedRect(
                 QRectF(self.rect()), SIDEBAR_ROW_RADIUS, SIDEBAR_ROW_RADIUS
             )

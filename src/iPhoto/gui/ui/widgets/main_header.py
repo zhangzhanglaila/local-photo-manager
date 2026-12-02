@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ....i18n import tr
 from ..icon import load_icon
+from ..palette import css_colors
 from .line_edit_menu import show_standard_context_menu
 from .search_popup import SearchPopup
 
@@ -33,23 +34,46 @@ class SearchInput(QLineEdit):
 
     # macOS-style search field: a rounded, slightly recessed capsule that turns
     # white with a hairline accent border while focused.
-    SEARCH_FIELD_STYLESHEET = (
-        "QLineEdit#searchInput {"
-        "  background-color: rgba(0, 0, 0, 0.055);"
-        "  border: 1px solid rgba(0, 0, 0, 0.08);"
-        "  border-radius: 7px;"
-        "  padding: 2px 8px 2px 4px;"
-        "  selection-background-color: #007AFF;"
-        "  selection-color: white;"
-        "}"
-        "QLineEdit#searchInput:hover {"
-        "  background-color: rgba(0, 0, 0, 0.075);"
-        "}"
-        "QLineEdit#searchInput:focus {"
-        "  background-color: #FFFFFF;"
-        "  border: 1px solid rgba(0, 122, 255, 0.55);"
-        "}"
-    )
+    #
+    # The sheet is built from the palette (see ``_apply_field_style``) because the
+    # hard-coded version asked for a translucent black fill - invisible on a dark
+    # window - and a pure white background on focus, which in dark mode showed
+    # white text on white.
+    SEARCH_FIELD_STYLESHEET = ""
+
+    def _apply_field_style(self) -> None:
+        # The *application* palette, not ``self.palette()``: Qt resolves a
+        # QLineEdit's own palette towards its Base/Window roles, so reading it here
+        # produced values that did not match the theme (the focused colour came out
+        # equal to the unfocused one).
+        app = QApplication.instance()
+        colours = css_colors(app.palette() if app is not None else self.palette())
+        self._style_palette_key = (
+            app.palette().cacheKey() if app is not None else self.palette().cacheKey()
+        )
+        self._applying_style = True
+        try:
+            self.setStyleSheet(
+                "#searchInput {"
+                f"  background-color: {colours['midlight']};"
+                f"  border: 1px solid {colours['mid']};"
+                "  border-radius: 7px;"
+                f"  color: {colours['text']};"
+                "  padding: 2px 8px 2px 4px;"
+                f"  selection-background-color: {colours['accent']};"
+                f"  selection-color: {colours['on_accent']};"
+                "}"
+                "#searchInput:hover {"
+                f"  background-color: {colours['hover']};"
+                "}"
+                "#searchInput:focus {"
+                f"  background-color: {colours['base']};"
+                f"  border: 1px solid {colours['accent']};"
+                f"  color: {colours['text']};"
+                "}"
+            )
+        finally:
+            self._applying_style = False
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -58,7 +82,9 @@ class SearchInput(QLineEdit):
         self.setClearButtonEnabled(True)
         self.setFixedWidth(560)
         self.setFixedHeight(32)
-        self.setStyleSheet(self.SEARCH_FIELD_STYLESHEET)
+        self._applying_style = False
+        self._style_palette_key = None
+        self._apply_field_style()
         # The magnifier lives inside the field, like the macOS search field,
         # instead of sitting next to it as a separate emoji label.
         self._leading_action = self.addAction(
@@ -75,6 +101,18 @@ class SearchInput(QLineEdit):
         text = self.text().strip()
         if text:
             self.search_submitted.emit(text)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        if event.type() == QEvent.Type.PaletteChange:
+            # Rebuild the sheet with the new theme's colours; the hex values are
+            # baked in, so a theme switch has to regenerate them. Guarded, because
+            # applying a sheet itself delivers PaletteChange and recursed until the
+            # interpreter gave up.
+            app = QApplication.instance()
+            key = app.palette().cacheKey() if app is not None else self.palette().cacheKey()
+            if not self._applying_style and key != self._style_palette_key:
+                self._apply_field_style()
+        super().changeEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         # Opening the suggestion list is tied to a deliberate click (or Ctrl+F).

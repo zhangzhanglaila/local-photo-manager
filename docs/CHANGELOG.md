@@ -11,6 +11,35 @@ v6.1.0 are retained as historical context from the upstream iPhotron project.
 trusted: 65 failing tests, intermittent native aborts, and state files written
 into the photo folder.*
 
+### Theme
+
+- The dark palette now fills every role a widget can ask for. `_apply_palette`
+  used to override a dozen roles and leave the rest at Qt's *light* defaults, so
+  in dark mode `palette(midlight)` was near-white: the search history chips glowed,
+  the "最近搜索 / 清除 / 智能推荐" labels were drawn in the light theme's
+  placeholder grey on a dark card (invisible), and the settings row in the sidebar
+  hovered with `SIDEBAR_SELECTED_BACKGROUND` (`#ECECEC`, a light-theme constant)
+  while the album rows - which take their highlight from the palette - looked
+  right. `Mid`, `Midlight`, `Dark`, `Light`, `Shadow` and `PlaceholderText` are now
+  derived from the theme for all three colour groups, and `Base` sits a step away
+  from the window so input fields read as fields.
+- The search field follows the theme. It was hard-coded to a translucent *black*
+  fill (invisible on a dark window) and to a pure white background on focus, which
+  in dark mode showed white text on white. The sheet is now regenerated from the
+  palette on every theme change, and the focused state is the field surface plus
+  the accent border instead of white.
+- `palette(...)` values are no longer used in those two sheets: a role name Qt
+  cannot resolve makes it drop the *entire* stylesheet without an error, which is
+  how the popup ended up with the default light buttons. `css_colors(palette)`
+  turns the palette into hex strings instead.
+- The sidebar's settings row hovers with a 9 % tint of the text colour, the same
+  weight as the album rows, instead of the flat light-theme grey.
+- Measured in dark mode: the search field is `#303032` unfocused and `#151516`
+  (plus the accent border) focused, the popup is 84 % card surface / 7 % chips /
+  1 % text with no near-white patch left, and the settings-row hover is 19 levels
+  of luminance above the window instead of 208.
+- tests: the palette roles, the placeholder contrast and `css_colors()` output.
+
 ### Context menus
 
 - Right-clicking the search box showed a black rectangle instead of the edit

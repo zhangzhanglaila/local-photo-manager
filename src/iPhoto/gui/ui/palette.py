@@ -100,6 +100,43 @@ def viewer_surface_color(widget: QWidget) -> str:
     return widget.palette().color(background_role).name()
 
 
+def css_colors(palette: QPalette) -> dict[str, str]:
+    """Return the hex colours a stylesheet needs for the current palette.
+
+    Qt's style sheets do accept ``palette(role)`` values, but a name they cannot
+    resolve (``placeholder-text``, ``highlighted-text``) makes Qt drop the *whole*
+    sheet without an error. That is why the search popup and its chips fell back to
+    the default light styling in dark mode and its labels vanished. Building the
+    strings from the palette keeps every declaration valid.
+    """
+
+    surface = palette.color(QPalette.ColorRole.Window)
+    text = palette.color(QPalette.ColorRole.Text)
+
+    def hexed(role: QPalette.ColorRole) -> str:
+        return palette.color(role).name()
+
+    return {
+        "surface": hexed(QPalette.ColorRole.Window),
+        "base": hexed(QPalette.ColorRole.Base),
+        "raised": hexed(QPalette.ColorRole.AlternateBase),
+        "mid": hexed(QPalette.ColorRole.Mid),
+        "midlight": hexed(QPalette.ColorRole.Midlight),
+        "text": hexed(QPalette.ColorRole.Text),
+        "muted": hexed(QPalette.ColorRole.PlaceholderText),
+        "accent": hexed(QPalette.ColorRole.Highlight),
+        "on_accent": hexed(QPalette.ColorRole.HighlightedText),
+        # A 9 % tint of the text colour: the same weight the sidebar rows use for
+        # hover, so a hovered chip never flashes a light-theme grey.
+        "hover": "#%02X%02X%02X"
+        % (
+            round(surface.red() * 0.91 + text.red() * 0.09),
+            round(surface.green() * 0.91 + text.green() * 0.09),
+            round(surface.blue() * 0.91 + text.blue() * 0.09),
+        ),
+    }
+
+
 __all__ = [
     "SIDEBAR_ACCENT_COLOR_HEX",
     "SIDEBAR_ACCENT_COLOR",
@@ -136,4 +173,5 @@ __all__ = [
     "SIDEBAR_LAYOUT_MARGIN",
     "SIDEBAR_LAYOUT_SPACING",
     "viewer_surface_color",
+    "css_colors",
 ]
