@@ -34,6 +34,7 @@ _DT_SINGLELINE = 0x0020
 _DT_VCENTER = 0x0004
 _DT_NOPREFIX = 0x0800
 _WM_PAINT = 0x000F
+_WM_ERASEBKGND = 0x0014
 _WM_DESTROY = 0x0002
 _WM_CLOSE = 0x0010
 _WM_TIMER = 0x0113
@@ -363,6 +364,9 @@ class NativeSplash:
         self._colors = _palette()
         self._memdc = None
         self._backbuffer = None
+        self._framedc = None
+        self._framebuffer = None
+        self._class_brush = None
         self._font_cache = {}
         self._tick = 0
         #: Percent drawn by the card, and the value it steps towards. The
@@ -504,7 +508,12 @@ class NativeSplash:
         wc.style = _CS_HREDRAW | _CS_VREDRAW
         wc.lpfnWndProc = ctypes.cast(self._wndproc, ctypes.c_void_p)
         wc.hInstance = instance
-        wc.hbrBackground = gdi32.CreateSolidBrush(self._rgb(self._colors["card_top"]))
+        # Only matters for the frame the window exists before its first paint; all
+        # later painting is driven by WM_PAINT and skips the erase entirely (see
+        # ``_on_message``), otherwise the brush would flash over the card each
+        # time the progress bar moved.
+        self._class_brush = gdi32.CreateSolidBrush(self._rgb(self._colors["card_top"]))
+        wc.hbrBackground = self._class_brush
         wc.lpszClassName = self._class_name
         user32.RegisterClassW(ctypes.byref(wc))
 
@@ -567,6 +576,18 @@ class NativeSplash:
             if not self._memdc or not self._backbuffer:
                 return
             gdi32.SelectObject(self._memdc, self._backbuffer)
+            # Second buffer: each frame is composed here (background + text) and
+            # handed to the screen with one BitBlt. Painting straight onto the
+            # window meant the blit of the clean background was already visible
+            # while the text had not been drawn yet, so every progress update
+            # blinked the labels.
+            self._framedc = gdi32.CreateCompatibleDC(screen)
+            self._framebuffer = gdi32.CreateCompatibleBitmap(screen, self._w, self._h)
+            if self._framedc and self._framebuffer:
+                gdi32.SelectObject(self._framedc, self._framebuffer)
+            else:
+                self._framedc = None
+                self._framebuffer = None
             colours = self._colors
             s = self._scale
 
@@ -708,13 +729,48 @@ class NativeSplash:
         if getattr(self, "_backbuffer", None):
             gdi32.DeleteObject(self._backbuffer)
             self._backbuffer = None
+        if getattr(self, "_framedc", None):
+            gdi32.DeleteDC(self._framedc)
+            self._framedc = None
+        if getattr(self, "_framebuffer", None):
+            gdi32.DeleteObject(self._framebuffer)
+            self._framebuffer = None
+        if getattr(self, "_class_brush", None):
+            gdi32.DeleteObject(self._class_brush)
+            self._class_brush = None
+
+    def _footer_rect(self) -> wintypes.RECT:
+        """Region the progress line, its dot and the percentage live in.
+
+        Only these pixels change while start-up advances, so only they are
+        invalidated. Repainting the whole 960x570 card for a 2 px bar step made the
+        update read as a blink.
+        """
+
+        s = self._scale
+        pad = int(40 * s)
+        track_y = self._h - int(62 * s)
+        top = track_y - int(12 * s)
+        bottom = min(self._h, track_y + int(46 * s))
+        return wintypes.RECT(pad - int(8 * s), top, self._w - pad + int(8 * s), bottom)
+
+    def _invalidate_footer(self, hwnd) -> None:
+        rect = self._footer_rect()
+        user32.InvalidateRect(hwnd, ctypes.byref(rect), False)
 
     def _on_message(self, hwnd, msg, wparam, lparam):
+        if msg == _WM_ERASEBKGND:
+            # Every frame starts by blitting the pre-rendered card, which covers
+            # the whole client area, so erasing first is pure flicker: Windows
+            # filled the window with the flat class brush (no gradient, no glow)
+            # and the real card only arrived on the following WM_PAINT, which
+            # showed up as a flash each time the progress bar moved.
+            return 1
         if msg == _WM_PAINT:
             self._paint(hwnd)
             return 0
         if msg == _WM_STATE:
-            user32.InvalidateRect(hwnd, None, False)
+            self._invalidate_footer(hwnd)
             return 0
         if msg == _WM_TIMER:
             # Step towards the last milestone between the coarse start-up stages,
@@ -729,7 +785,7 @@ class NativeSplash:
                     self._progress + max(0.4, (self._target - self._progress) * 0.24),
                 )
             if should_paint:
-                user32.InvalidateRect(hwnd, None, False)
+                self._invalidate_footer(hwnd)
             return 0
         if msg == _WM_CLOSE:
             user32.KillTimer(hwnd, _TIMER_ID)
@@ -885,17 +941,23 @@ class NativeSplash:
         ps = _PAINTSTRUCT()
         hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))
         try:
-            gdi32.SetBkMode(hdc, _TRANSPARENT)
+            # Compose the whole frame in the offscreen buffer and put it on screen
+            # with a single BitBlt at the end: drawing onto the window left the
+            # blitted background - without any text - visible for the few
+            # milliseconds the text runs took, so the card blinked on every
+            # progress update.
+            canvas = self._framedc if self._framedc else hdc
+            gdi32.SetBkMode(canvas, _TRANSPARENT)
             colours = self._colors
             s = self._scale
 
             # The gradient, the ambient glow and the border are static: blit the
             # pre-rendered card instead of painting them again every frame.
             if self._memdc and self._backbuffer:
-                gdi32.BitBlt(hdc, 0, 0, self._w, self._h, self._memdc, 0, 0, 0x00CC0020)
+                gdi32.BitBlt(canvas, 0, 0, self._w, self._h, self._memdc, 0, 0, 0x00CC0020)
             else:
                 self._vertical_gradient(
-                    hdc, colours["card_top"], colours["card_bottom"], (0, 0, self._w, self._h)
+                    canvas, colours["card_top"], colours["card_bottom"], (0, 0, self._w, self._h)
                 )
 
             # No entrance animation: the card is static apart from the progress
@@ -911,10 +973,10 @@ class NativeSplash:
             header_size = max(9, int(9.33 * s))
             header_y = int(23.4 * s)
             self._draw_text(
-                hdc, "IPHOTO", pad, header_y, header_size, colours["desc"], spaced=True
+                canvas, "IPHOTO", pad, header_y, header_size, colours["desc"], spaced=True
             )
             self._draw_text(
-                hdc,
+                canvas,
                 "LOCAL LIBRARY",
                 pad,
                 # The Qt card draws this label inside a 26 px rect and centres it,
@@ -936,13 +998,13 @@ class NativeSplash:
             # hands back a *cached* font, so it must not be deleted here: doing
             # that left a dangling handle in the cache and the wordmark then drew
             # nothing at all.
-            _, old_font = self._font(hdc, brand_size, colours["brand"], weight=300)
-            brand_width = self._measure(hdc, brand)
-            gdi32.SelectObject(hdc, old_font)
+            _, old_font = self._font(canvas, brand_size, colours["brand"], weight=300)
+            brand_width = self._measure(canvas, brand)
+            gdi32.SelectObject(canvas, old_font)
 
             brand_x = (self._w - brand_width) // 2
             brand_y = int(120.7 * s)
-            words(hdc, brand, brand_x, brand_y, brand_size, colours["brand"])
+            words(canvas, brand, brand_x, brand_y, brand_size, colours["brand"])
 
             filled = int(brand_width * min(100.0, max(0.0, self._progress)) / 100.0)
             if filled > 0:
@@ -950,21 +1012,21 @@ class NativeSplash:
                 # region version selected the saved region into the DC and then
                 # deleted it, which left the DC clipped to nothing and silently
                 # dropped everything drawn after the wordmark (the whole footer).
-                saved_state = gdi32.SaveDC(hdc)
+                saved_state = gdi32.SaveDC(canvas)
                 gdi32.IntersectClipRect(
-                    hdc,
+                    canvas,
                     brand_x,
                     brand_y - int(10 * s),
                     brand_x + filled,
                     brand_y + int(brand_size * 1.3),
                 )
-                words(hdc, brand, brand_x, brand_y, brand_size, colours["gold"])
-                gdi32.RestoreDC(hdc, saved_state)
+                words(canvas, brand, brand_x, brand_y, brand_size, colours["gold"])
+                gdi32.RestoreDC(canvas, saved_state)
 
             status = self._status or "正在启动…"
             english = _status_english(status)
             self._draw_text(
-                hdc,
+                canvas,
                 english,
                 pad,
                 int(202.7 * s),
@@ -977,52 +1039,52 @@ class NativeSplash:
 
             # --- footer: hairline track, gold fill, travelling dot, percent
             track_y = self._h - int(62 * s)
-            self._fill_rect(hdc, colours["track"], (pad, track_y, self._w - pad, track_y + max(3, int(2.67 * s))))
+            self._fill_rect(canvas, colours["track"], (pad, track_y, self._w - pad, track_y + max(3, int(2.67 * s))))
 
             span = self._w - 2 * pad
             percent = min(100.0, max(0.0, self._progress))
             filled_width = int(span * percent / 100.0)
             if filled_width > 0:
                 self._fill_rect(
-                    hdc,
+                    canvas,
                     colours["gold"],
                     (pad, track_y, pad + max(filled_width, 2), track_y + max(3, int(2.67 * s))),
                 )
                 dot = max(5, int(6 * s))
                 dot_x = pad + filled_width
                 brush = gdi32.CreateSolidBrush(self._rgb(colours["gold"]))
-                old = gdi32.SelectObject(hdc, brush)
-                old_pen = gdi32.SelectObject(hdc, gdi32.GetStockObject(8))  # NULL_PEN
+                old = gdi32.SelectObject(canvas, brush)
+                old_pen = gdi32.SelectObject(canvas, gdi32.GetStockObject(8))  # NULL_PEN
                 gdi32.Ellipse(
-                    hdc,
+                    canvas,
                     dot_x - dot // 2,
                     track_y - dot // 2 + max(1, int(s)),
                     dot_x + dot // 2,
                     track_y + dot // 2 + max(1, int(s)),
                 )
-                gdi32.SelectObject(hdc, old_pen)
-                gdi32.SelectObject(hdc, old)
+                gdi32.SelectObject(canvas, old_pen)
+                gdi32.SelectObject(canvas, old)
                 gdi32.DeleteObject(brush)
 
             meta_y = track_y + int(14 * s)
             self._draw_text(
-                hdc, status.rstrip("…"), pad, meta_y, int(11 * s), colours["desc"]
+                canvas, status.rstrip("…"), pad, meta_y, int(11 * s), colours["desc"]
             )
 
             percent_text = str(int(round(percent)))
             symbol = "%"
             number_size = int(17 * s)
             symbol_size = int(10 * s)
-            font, old = self._font(hdc, number_size, colours["gold"], weight=300)
-            number_width = self._measure(hdc, percent_text)
-            gdi32.SelectObject(hdc, old)
-            font, old = self._font(hdc, symbol_size, colours["desc"])
-            symbol_width = self._measure(hdc, symbol)
-            gdi32.SelectObject(hdc, old)
+            font, old = self._font(canvas, number_size, colours["gold"], weight=300)
+            number_width = self._measure(canvas, percent_text)
+            gdi32.SelectObject(canvas, old)
+            font, old = self._font(canvas, symbol_size, colours["desc"])
+            symbol_width = self._measure(canvas, symbol)
+            gdi32.SelectObject(canvas, old)
 
             number_x = self._w - pad - symbol_width - number_width
             self._draw_text(
-                hdc,
+                canvas,
                 percent_text,
                 number_x,
                 meta_y - int(8 * s),
@@ -1031,13 +1093,33 @@ class NativeSplash:
                 weight=300,
             )
             self._draw_text(
-                hdc,
+                canvas,
                 symbol,
                 self._w - pad - symbol_width,
                 meta_y,
                 symbol_size,
                 colours["desc"],
             )
+            # One BitBlt hands the composed frame to the screen, so the window
+            # never shows a half-drawn card. Only the invalidated rectangle is
+            # copied: a full-surface copy for a 2 px bar step is what made the
+            # card appear to blink.
+            if canvas is not hdc:
+                dirty = ps.rcPaint
+                width = max(0, dirty.right - dirty.left)
+                height = max(0, dirty.bottom - dirty.top)
+                if width and height:
+                    gdi32.BitBlt(
+                        hdc,
+                        dirty.left,
+                        dirty.top,
+                        width,
+                        height,
+                        canvas,
+                        dirty.left,
+                        dirty.top,
+                        0x00CC0020,
+                    )
         finally:
             user32.EndPaint(hwnd, ctypes.byref(ps))
 

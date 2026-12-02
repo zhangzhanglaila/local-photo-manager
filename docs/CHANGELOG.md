@@ -86,6 +86,18 @@ into the photo folder.*
   app theme for `system`) before Qt exists, so a dark-mode user gets the dark
   card. DPI awareness is now detected properly, so the card is drawn crisply
   instead of being stretched by Windows.
+- The card no longer blinks when the progress moves. Three things caused it: the
+  window let Windows erase its background with the class brush before every
+  paint, so the card was briefly replaced by a flat colour; every frame was drawn
+  straight onto the window, so the blitted background was visible for the
+  milliseconds the text runs took; and every update repainted the whole 960x570
+  surface for a 2 px bar step. Now `WM_ERASEBKGND` is answered "already painted",
+  each frame is composed in an offscreen buffer and handed over with one BitBlt,
+  and only the footer rectangle (progress line, dot, percentage) is invalidated
+  and copied. Verified: a byte comparison of the window against the composed frame
+  differs only in the four rounded corners (window-region clipping), and sampling
+  the card at ~1000 frames/s during movement shows no frame with the wrong
+  colours.
 - The progress bar advances in steps, the way the reference card does: each
   milestone moves the bar by a damped share of what is left (24 %, at least
   0.4 %) on every second 33 ms tick. An earlier attempt made it time-based and
