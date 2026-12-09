@@ -42,7 +42,7 @@ from iPhoto.gui.ui.widgets.view_transform_controller import ViewTransformControl
 
 
 def _set_rotation_180(fmt: QVideoFrameFormat) -> None:
-    """Set 180° rotation in a Qt-version-compatible way."""
+    """Set 180掳 rotation in a Qt-version-compatible way."""
     rot_enum = getattr(QVideoFrameFormat, "Rotation", None)
     if rot_enum is not None and hasattr(rot_enum, "Clockwise180"):
         fmt.setRotation(rot_enum.Clockwise180)
@@ -64,7 +64,7 @@ def _set_rotation_180(fmt: QVideoFrameFormat) -> None:
             fmt.setRotation(rotation_value)
             return
 
-    raise RuntimeError("Could not resolve a Qt-compatible 180° rotation enum")
+    raise RuntimeError("Could not resolve a Qt-compatible 180掳 rotation enum")
 
 
 @pytest.fixture
@@ -204,7 +204,7 @@ class TestVideoRendererWidget:
         assert w._container_raw_h == 0
 
     def test_fallback_rotation_when_qt_reports_zero(self, qapp):
-        """When Qt reports 0° but container has rotation, apply fallback."""
+        """When Qt reports 0掳 but container has rotation, apply fallback."""
         w = VideoRendererWidget()
         w.set_container_rotation(90, 1920, 1440)
 
@@ -213,11 +213,11 @@ class TestVideoRendererWidget:
         fmt = QVideoFrameFormat(
             QSize(1920, 1440), QVideoFrameFormat.PixelFormat.Format_RGBA8888
         )
-        # Qt default rotation is 0°
+        # Qt default rotation is 0掳
         frame = QVideoFrame(fmt)
         w.update_frame(frame)
 
-        # Container rotation 90° CW → steps = 1
+        # Container rotation 90掳 CW 鈫?steps = 1
         assert w._rotate90_steps == 1
 
     def test_user_rotation_steps_stack_with_container_rotation(self, qapp):
@@ -266,7 +266,7 @@ class TestVideoRendererWidget:
         w = VideoRendererWidget()
         w.set_container_rotation(90, 1920, 1440)
 
-        # Frame dimensions are swapped compared to raw stream → pre-rotated
+        # Frame dimensions are swapped compared to raw stream 鈫?pre-rotated
         from PySide6.QtCore import QSize
         fmt = QVideoFrameFormat(
             QSize(1440, 1920), QVideoFrameFormat.PixelFormat.Format_RGBA8888
@@ -274,11 +274,11 @@ class TestVideoRendererWidget:
         frame = QVideoFrame(fmt)
         w.update_frame(frame)
 
-        # Pre-rotated → no additional rotation
+        # Pre-rotated 鈫?no additional rotation
         assert w._rotate90_steps == 0
 
     def test_no_double_rotation_for_linux_180_prerotated(self, qapp, mocker):
-        """Linux-specific 180° clips should not be rotated twice."""
+        """Linux-specific 180掳 clips should not be rotated twice."""
         w = VideoRendererWidget()
         w.set_container_rotation(180, 1280, 720)
 
@@ -301,7 +301,7 @@ class TestVideoRendererWidget:
         assert w._rotate90_steps == 0
 
     def test_linux_180_without_backend_hint_keeps_container_rotation(self, qapp, mocker):
-        """Linux 180° streams should still rotate when no pre-rotation hint exists."""
+        """Linux 180掳 streams should still rotate when no pre-rotation hint exists."""
         w = VideoRendererWidget()
         w.set_container_rotation(180, 1280, 720)
 
@@ -320,11 +320,11 @@ class TestVideoRendererWidget:
         frame = QVideoFrame(fmt)
         w.update_frame(frame)
 
-        # No backend hint/override -> apply container 180° correction.
+        # No backend hint/override -> apply container 180掳 correction.
         assert w._rotate90_steps == 2
 
     def test_linux_180_with_container_hint_skips_rotation(self, qapp, mocker):
-        """Container hint should allow Linux 180° pre-rotation detection."""
+        """Container hint should allow Linux 180掳 pre-rotation detection."""
         w = VideoRendererWidget()
         w.set_container_rotation(180, 1280, 720, linux_180_hint=True)
 
@@ -361,7 +361,7 @@ class TestVideoRendererWidget:
     def test_container_rotation_overrides_qt_rotation(self, qapp):
         """ffprobe rotation is always preferred over Qt's platform-dependent value."""
         w = VideoRendererWidget()
-        # Container says 90° CW (correct for a -90° CCW display matrix).
+        # Container says 90掳 CW (correct for a -90掳 CCW display matrix).
         w.set_container_rotation(90, 1920, 1440)
 
         from PySide6.QtCore import QSize
@@ -371,11 +371,11 @@ class TestVideoRendererWidget:
         frame = QVideoFrame(fmt)
         w.update_frame(frame)
 
-        # Container rotation (90° CW) wins → steps = 1
+        # Container rotation (90掳 CW) wins 鈫?steps = 1
         assert w._rotate90_steps == 1
 
     def test_resolve_frame_rotation_handles_portrait_iphone_display_matrix(self, qapp):
-        """Portrait iPhone clips should preserve the ffprobe-derived 90Â° rotation."""
+        """Portrait iPhone clips should preserve the ffprobe-derived 90脗掳 rotation."""
 
         fmt = QVideoFrameFormat(
             QSize(1920, 1440), QVideoFrameFormat.PixelFormat.Format_RGBA8888
@@ -472,7 +472,7 @@ class TestVideoRendererWidget:
 
 
 # ------------------------------------------------------------------
-# VideoArea – construction & public API
+# VideoArea 鈥?construction & public API
 # ------------------------------------------------------------------
 
 class TestVideoArea:
@@ -779,7 +779,7 @@ class TestVideoArea:
         mocker.patch.object(va._player, "setPosition")
         mock_clear = mocker.patch.object(va._renderer, "clear_frame")
         mocker.patch(
-            "iPhoto.gui.ui.widgets.video_area.probe_video_rotation",
+            "iPhoto.gui.ui.widgets.video_area.cached_video_rotation",
             return_value=(0, 0, 0),
         )
 
@@ -795,7 +795,7 @@ class TestVideoArea:
         mocker.patch.object(va._renderer, "clear_frame")
         mock_set_rot = mocker.patch.object(va._renderer, "set_container_rotation")
         mocker.patch(
-            "iPhoto.gui.ui.widgets.video_area.probe_video_rotation",
+            "iPhoto.gui.ui.widgets.video_area.cached_video_rotation",
             return_value=(90, 1920, 1440),
         )
 
@@ -811,7 +811,7 @@ class TestVideoArea:
         mocker.patch.object(va._renderer, "clear_frame")
         mock_set_rot = mocker.patch.object(va._renderer, "set_container_rotation")
         mocker.patch(
-            "iPhoto.gui.ui.widgets.video_area.probe_video_rotation",
+            "iPhoto.gui.ui.widgets.video_area.cached_video_rotation",
             return_value=(0, 0, 0),
         )
 
@@ -826,7 +826,7 @@ class TestVideoArea:
         mocker.patch.object(va._renderer, "clear_frame")
         mocker.patch.object(va._renderer, "set_container_rotation")
         mocker.patch(
-            "iPhoto.gui.ui.widgets.video_area.probe_video_rotation",
+            "iPhoto.gui.ui.widgets.video_area.cached_video_rotation",
             return_value=(0, 0, 0),
         )
         mocker.patch(
@@ -874,7 +874,7 @@ class TestVideoArea:
         self, qapp, mocker
     ):
         """Different source: when player.duration() returns 0 do NOT fall back to
-        the previous clip's duration — that would corrupt the new clip's trim range."""
+        the previous clip's duration 鈥?that would corrupt the new clip's trim range."""
         va = VideoArea()
         va._current_source = Path("/fake/old.mp4")
         va._current_duration_ms = 5000
@@ -969,7 +969,7 @@ class TestVideoArea:
         )
         mock_set_video_frame = mocker.patch.object(va._edit_viewer, "set_video_frame")
         mocker.patch(
-            "iPhoto.gui.ui.widgets.video_area.probe_video_rotation",
+            "iPhoto.gui.ui.widgets.video_area.cached_video_rotation",
             return_value=(90, 1920, 1440),
         )
         mocker.patch(
@@ -1607,7 +1607,7 @@ def test_load_video_keeps_rotate_only_adjustments_on_native_renderer(qapp, mocke
     mock_set_source = mocker.patch.object(va._player, "setSource")
     mock_set_position = mocker.patch.object(va._player, "setPosition")
     mocker.patch(
-        "iPhoto.gui.ui.widgets.video_area.probe_video_rotation",
+        "iPhoto.gui.ui.widgets.video_area.cached_video_rotation",
         return_value=(0, 960, 540),
     )
     mocker.patch(

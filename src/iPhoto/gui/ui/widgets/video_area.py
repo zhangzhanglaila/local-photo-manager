@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -53,12 +54,13 @@ from ....config import (
     PLAYER_FADE_OUT_MS,
     VIDEO_COMPLETE_HOLD_BACKSTEP_MS,
 )
+from ....errors import ExternalToolError
 from ....core.adjustment_mapping import normalise_video_trim, video_requires_adjusted_preview
 from ....gui.detail_profile import log_detail_profile
 from ....utils.ffmpeg import (
+    cached_video_rotation,
     get_linux_180_prerotate_hint,
-    probe_media,
-    probe_video_rotation,
+    probe_video_rotation_info,
 )
 from ..palette import viewer_surface_color
 from .gl_image_viewer import GLImageViewer
@@ -66,6 +68,14 @@ from .player_bar import PlayerBar
 from .video_renderer_widget import VideoRendererWidget, _resolve_frame_rotation_cw
 
 _log = logging.getLogger(__name__)
+
+#: Reading a rotation verdict runs ffprobe. A cold probe can wait on the shared
+#: probe cache while a background scan holds it, which froze the GUI for 13.8 s
+#: on a startup click. The GUI thread only ever reads the cache; misses are
+#: resolved here and applied when the future completes.
+_ROTATION_PROBE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="video-rotation"
+)
 
 
 class VideoArea(QWidget):
@@ -98,6 +108,8 @@ class VideoArea(QWidget):
     colorPicked = Signal(float, float, float)
     firstFrameReady = Signal()
     displaySizeChanged = Signal(QSizeF)
+    #: Background rotation verdict: ``(source key, ((cw, raw_w, raw_h, hint), ms))``.
+    _rotationProbed = Signal(str, object)
     SHORTCUT_VOLUME_STEP = 5
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -151,6 +163,8 @@ class VideoArea(QWidget):
         self._container_raw_w = 0
         self._container_raw_h = 0
         self._container_linux_180_hint = False
+        self._rotation_probes_pending: set[str] = set()
+        self._rotationProbed.connect(self._on_rotation_probed)
         self._adjusted_first_frame_pending = False
         self._suppress_trim_pause = False
         self._restart_from_trim_in_on_play = False
@@ -618,6 +632,94 @@ class VideoArea(QWidget):
         """Return True when a video source is currently loaded."""
         return self._current_source is not None
 
+    def _apply_container_rotation(
+        self,
+        path: Path,
+        info: tuple[int, int, int, bool],
+        *,
+        emit_size: bool,
+    ) -> None:
+        """Store a rotation verdict and forward it to the renderer."""
+
+        cw_deg, raw_w, raw_h, linux_180_hint = info
+        cw_deg = int(cw_deg)
+        self._container_rotation_cw = cw_deg
+        self._container_raw_w = int(raw_w)
+        self._container_raw_h = int(raw_h)
+        self._container_linux_180_hint = bool(linux_180_hint)
+        self._renderer.set_container_rotation(cw_deg, int(raw_w), int(raw_h))
+        self._renderer.set_linux_180_hint(bool(linux_180_hint))
+        if cw_deg:
+            _log.debug(
+                "Container rotation for %s: %d° CW (raw %dx%d)",
+                path.name, cw_deg, raw_w, raw_h,
+            )
+
+        if emit_size and raw_w > 0 and raw_h > 0:
+            if cw_deg in (90, 270):
+                display_width = raw_h
+                display_height = raw_w
+            else:
+                display_width = raw_w
+                display_height = raw_h
+            self.displaySizeChanged.emit(
+                QSizeF(float(display_width), float(display_height))
+            )
+
+    def _start_rotation_probe(self, path: Path) -> None:
+        """Probe a cold rotation verdict off the GUI thread."""
+
+        source_key = str(path)
+        if source_key in self._rotation_probes_pending:
+            return
+        self._rotation_probes_pending.add(source_key)
+
+        def _probe() -> tuple[tuple[int, int, int, bool] | None, float]:
+            started = time.perf_counter()
+            try:
+                info = probe_video_rotation_info(path)
+            except (ExternalToolError, OSError, RuntimeError, ValueError):
+                info = None
+            return info, (time.perf_counter() - started) * 1000.0
+
+        future = _ROTATION_PROBE_EXECUTOR.submit(_probe)
+
+        def _done(completed: Future, *, key: str = source_key) -> None:
+            if completed.cancelled():
+                payload = (None, 0.0)
+            else:
+                payload = (
+                    completed.result()
+                    if completed.exception() is None
+                    else (None, 0.0)
+                )
+            try:
+                self._rotationProbed.emit(key, payload)
+            except RuntimeError:
+                # The widget was destroyed while the probe was in flight.
+                pass
+
+        future.add_done_callback(_done)
+
+    def _on_rotation_probed(self, source_key: str, payload: object) -> None:
+        """Apply a background verdict if it still belongs to the open clip."""
+
+        self._rotation_probes_pending.discard(source_key)
+        if self._current_source is None or str(self._current_source) != source_key:
+            return
+        if not isinstance(payload, tuple) or len(payload) != 2:
+            return
+        info, elapsed_ms = payload
+        if not isinstance(info, tuple) or len(info) != 4:
+            return
+        if float(elapsed_ms) > 20.0:
+            _log.warning(
+                "Slow rotation probe (%.1f ms, background) for %s",
+                float(elapsed_ms),
+                Path(source_key).name,
+            )
+        self._apply_container_rotation(Path(source_key), info, emit_size=True)
+
     def load_video(
         self,
         path: Path,
@@ -675,53 +777,24 @@ class VideoArea(QWidget):
         self._current_duration_ms = 0
         self._end_hold_display_ms = None
 
-        # Probe the container-level display-matrix rotation from ffprobe
-        # *before* setting the source.  The renderer uses the probed value
-        # as the primary rotation source (more reliable across platforms
-        # than Qt's ``QVideoFrameFormat.rotation()``).
-        #
-        # ``probe_media()`` is LRU-cached, so if a background thread (e.g.
-        # ``PreviewWindow._prime_native_size_async``) already probed this
-        # file, the call below returns instantly from the cache.
-        probe_started = time.perf_counter()
-        cw_deg, raw_w, raw_h = probe_video_rotation(path)
-        linux_180_hint = get_linux_180_prerotate_hint(path)
-        probe_elapsed_ms = (time.perf_counter() - probe_started) * 1000.0
-        if probe_elapsed_ms > 20.0:
-            _log.warning(
-                "Slow rotation probe (%.1f ms, likely cache miss) for %s",
-                probe_elapsed_ms, path.name,
+        # Resolve the container-level display-matrix rotation for the renderer.
+        # A cold ffprobe is never run here: while the startup scan holds the
+        # shared probe cache, the GUI thread waited 13.8 s on it and the window
+        # stopped responding to clicks. Use a cached verdict when there is one;
+        # otherwise open with Qt's frame rotation and apply the probed value as
+        # soon as the background probe finishes.
+        cached_rotation = cached_video_rotation(path)
+        if cached_rotation is not None:
+            self._apply_container_rotation(
+                path,
+                (*cached_rotation, get_linux_180_prerotate_hint(path)),
+                emit_size=True,
             )
-        log_detail_profile(
-            "video_area",
-            "rotation_probe",
-            probe_elapsed_ms,
-            path=path.name,
-            rotation_cw=cw_deg,
-            raw_width=raw_w,
-            raw_height=raw_h,
-            linux_180_hint=linux_180_hint,
-        )
-        self._container_rotation_cw = cw_deg
-        self._container_raw_w = raw_w
-        self._container_raw_h = raw_h
-        self._container_linux_180_hint = linux_180_hint
-        self._renderer.set_container_rotation(cw_deg, raw_w, raw_h)
-        self._renderer.set_linux_180_hint(linux_180_hint)
-        if cw_deg:
-            _log.debug(
-                "Container rotation for %s: %d° CW (raw %dx%d)",
-                path.name, cw_deg, raw_w, raw_h,
+        else:
+            self._apply_container_rotation(
+                path, (0, 0, 0, False), emit_size=False
             )
-
-        if raw_w > 0 and raw_h > 0:
-            if cw_deg in (90, 270):
-                display_width = raw_h
-                display_height = raw_w
-            else:
-                display_width = raw_w
-                display_height = raw_h
-            self.displaySizeChanged.emit(QSizeF(float(display_width), float(display_height)))
+            self._start_rotation_probe(path)
 
         set_source_started = time.perf_counter()
         self._player.setSource(QUrl.fromLocalFile(str(path)))
