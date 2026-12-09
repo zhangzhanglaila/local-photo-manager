@@ -216,6 +216,35 @@ def test_relevance_search_results_hide_the_timeline(qapp: QApplication) -> None:
     view.close()
 
 
+def test_scroll_path_does_not_clone_the_search_query(qapp: QApplication) -> None:
+    """Search-result scrolling must not deep-copy thousands of ids per step."""
+
+    from iPhoto.gui.ui.widgets.gallery_grid_view import GalleryGridView
+
+    calls: list[int] = []
+
+    class _Store:
+        def current_query(self):
+            calls.append(1)
+            return AssetQuery(order_by=RELEVANCE_ORDER)
+
+    model = _GridModel()
+    model.store = _Store()
+    view = GalleryGridView()
+    view.resize(900, 600)
+    view.setModel(model)
+    view.show()
+    qapp.processEvents()
+    view._refresh_timeline()
+    calls.clear()
+
+    view._on_visible_rows_for_timeline(0, 8)
+    view._on_visible_rows_for_timeline(100, 108)
+
+    assert calls == [], "the scroll path asked the store for a query clone"
+    view.close()
+
+
 def test_rail_sizes_years_by_photo_count(qapp: QApplication) -> None:
     """A year holding thousands of photos must occupy more of the track."""
 

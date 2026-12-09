@@ -63,6 +63,9 @@ class GalleryTimelineMixin:
         # Width reserved for the rail in the viewport margin. Initialised so a
         # view that starts on relevance-ranked results still reports zero.
         self._timeline_reserved_width = 0
+        # Cached per model reset: the scroll path must not clone the current
+        # query (which can contain thousands of search-result ids) on every step.
+        self._timeline_is_suppressed = False
 
         # Main-thread stall probe (diag only): a 100 ms heartbeat whose *actual* interval
         # reveals how often the UI thread was blocked, and for how long after startup.
@@ -351,6 +354,12 @@ class GalleryTimelineMixin:
         store = getattr(model, "store", None)
         if store is None:
             return False
+        order_by = getattr(store, "current_order_by", None)
+        if callable(order_by):
+            try:
+                return order_by() == RELEVANCE_ORDER
+            except (RuntimeError, TypeError):
+                return False
         query = getattr(store, "current_query", None)
         if callable(query):
             try:
@@ -365,7 +374,8 @@ class GalleryTimelineMixin:
         scrubber = getattr(self, "_timeline_scrubber", None)
         if scrubber is None:
             return
-        if self._timeline_suppressed():
+        self._timeline_is_suppressed = self._timeline_suppressed()
+        if self._timeline_is_suppressed:
             self._hide_date_badge()
             badge_timer = getattr(self, "_date_badge_timer", None)
             if badge_timer is not None:
@@ -390,7 +400,7 @@ class GalleryTimelineMixin:
         the album is narrow.
         """
 
-        if self._timeline_suppressed():
+        if getattr(self, "_timeline_is_suppressed", False):
             return [], "year"
 
         model = self.model()
@@ -491,7 +501,7 @@ class GalleryTimelineMixin:
         while the dot is what reports "where the photos currently are".
         """
 
-        if self._timeline_suppressed():
+        if getattr(self, "_timeline_is_suppressed", False):
             self._hide_date_badge()
             return
 

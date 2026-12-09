@@ -256,6 +256,16 @@ class GalleryCollectionStore(
     def current_query(self) -> Optional[AssetQuery]:
         return self._clone_query(self._selection_query) if self._selection_query is not None else None
 
+    def current_order_by(self) -> Optional[str]:
+        """Return the active sort order without cloning a search's id list.
+
+        ``current_query()`` deep-copies the query; a relevance result can hold
+        thousands of asset ids, and the timeline only needs the order name.
+        Callers on the scroll/refresh path should use this instead.
+        """
+
+        return self._selection_query.order_by if self._selection_query is not None else None
+
     def current_direct_assets(self) -> Optional[list]:
         return list(self._selection_direct_assets) if self._selection_direct_assets is not None else None
 
