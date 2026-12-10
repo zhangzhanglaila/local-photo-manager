@@ -11,9 +11,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QProgressBar
 
 from ....application.contracts.runtime_entry_contract import RuntimeEntryContract
-from ....config import RECENTLY_DELETED_DIR_NAME
 from ....i18n import tr
-from ....utils.pathutils import paths_equal
 
 if TYPE_CHECKING:
     from ..widgets.chrome_status_bar import ChromeStatusBar
@@ -45,12 +43,6 @@ class StatusBarController(QObject):
         self._progress_bar = progress_bar
         self._rescan_action = rescan_action
         self._progress_context: Optional[str] = None
-        # ``_move_context_delete`` keeps track of whether the current move feedback refers
-        # to a deletion into Recently Deleted so we can surface "Delete" specific copy.
-        self._move_context_delete: bool = False
-        # ``_move_context_restore`` mirrors restore operations so that progress updates
-        # can use "Restore" focused language.
-        self._move_context_restore: bool = False
         self._context = context
         self._background_tasks = context.background_tasks
 
@@ -221,27 +213,12 @@ class StatusBarController(QObject):
     def handle_move_started(self, source: Path, destination: Path) -> None:
         """Display an indeterminate indicator while files are being moved."""
 
+        del source, destination
         self._progress_context = "move"
-        trash_root = self._context.library.deleted_directory()
-        if trash_root is None:
-            self._move_context_delete = destination.name == RECENTLY_DELETED_DIR_NAME
-            self._move_context_restore = source.name == RECENTLY_DELETED_DIR_NAME
-        else:
-            self._move_context_delete = self._paths_equal(destination, trash_root)
-            self._move_context_restore = (
-                not self._move_context_delete
-                and self._paths_equal(source, trash_root)
-            )
         self._progress_bar.setRange(0, 0)
         self._progress_bar.setValue(0)
         self._progress_bar.setVisible(True)
-        if self._move_context_delete:
-            message = tr("status.delete_started")
-        elif self._move_context_restore:
-            message = tr("status.restore_started")
-        else:
-            message = tr("status.move_started")
-        self.show_message(message)
+        self.show_message(tr("status.move_started"))
 
     def handle_move_progress(self, _source: Path, current: int, total: int) -> None:
         """Update the progress bar while the move worker processes files."""
@@ -254,20 +231,9 @@ class StatusBarController(QObject):
             self._progress_bar.setRange(0, total)
             self._progress_bar.setValue(max(0, min(current, total)))
         if 0 < current < total:
-            if self._move_context_delete:
-                msg_key = "status.delete_progress"
-            elif self._move_context_restore:
-                msg_key = "status.restore_progress"
-            else:
-                msg_key = "status.move_progress"
-            self.show_message(tr(msg_key, current=current, total=total))
+            self.show_message(tr("status.move_progress", current=current, total=total))
         elif total > 0 and current >= total:
-            if self._move_context_delete:
-                self.show_message(tr("status.delete_rescanning"))
-            elif self._move_context_restore:
-                self.show_message(tr("status.restore_rescanning"))
-            else:
-                self.show_message(tr("status.move_rescanning"))
+            self.show_message(tr("status.move_rescanning"))
 
     def handle_move_finished(
         self,
@@ -282,18 +248,7 @@ class StatusBarController(QObject):
             self._progress_bar.setVisible(False)
             self._progress_bar.setRange(0, 0)
             self._progress_context = None
-            self._move_context_delete = False
-            self._move_context_restore = False
         if message:
             self.show_message(message, 5000)
         else:
-            # When restores are skipped entirely we suppress the completion
-            # toast to avoid flashing an empty outcome banner. Clearing the
-            # message explicitly ensures the status text from the in-flight
-            # progress updates does not linger in the bar.
             self._status_bar.clearMessage()
-
-    def _paths_equal(self,first,second) -> bool:
-        """Delegate to the single shared comparison."""
-
-        return paths_equal(first,second)

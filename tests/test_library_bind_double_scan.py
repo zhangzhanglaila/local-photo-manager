@@ -18,10 +18,11 @@ def qapp():
         app = QApplication([])
     yield app
 
-def test_watcher_active_during_init_deleted_dir(tmp_path, qapp):
-    """
-    Verify that the file system watcher is active during _initialize_deleted_dir
-    when re-binding a library, which causes the double-scan issue.
+def test_watcher_is_cleared_before_rebind_initialisation(tmp_path, qapp):
+    """Re-binding must drop existing watches before it rebuilds the tree.
+
+    A live watcher during binding reports the bookkeeping directories the bind
+    creates and schedules a second scan of the same scope.
     """
     root = tmp_path / "Library"
     root.mkdir()
@@ -32,26 +33,20 @@ def test_watcher_active_during_init_deleted_dir(tmp_path, qapp):
     # After first bind, the root should be watched
     assert str(root) in manager._watcher.directories()
 
-    # We want to verify that when we call bind_path AGAIN,
-    # the watcher is still active when _initialize_deleted_dir is called.
+    watched_during_refresh: list[bool] = []
 
-    original_init = manager._initialize_deleted_dir
-
-    watcher_was_active = False
+    original_refresh = manager._refresh_tree
 
     def side_effect():
-        nonlocal watcher_was_active
-        # Check if we are watching anything
-        if manager._watcher.directories():
-            watcher_was_active = True
-        original_init()
+        watched_during_refresh.append(bool(manager._watcher.directories()))
+        original_refresh()
 
-    with patch.object(manager, '_initialize_deleted_dir', side_effect=side_effect):
+    with patch.object(manager, "_refresh_tree", side_effect=side_effect):
         manager.bind_path(root)
 
-    # WITHOUT THE FIX: assertion should be True (watcher was active)
-    # WITH THE FIX: assertion should be False (watcher was cleared)
-    assert watcher_was_active is False, "Watcher should NOT be active during init (bug fixed)"
+    assert watched_during_refresh == [False], (
+        "The watcher must be cleared before the rebind rebuilds its watches"
+    )
 
 
 def test_bind_path_cancels_scans_on_rebind(tmp_path, qapp):

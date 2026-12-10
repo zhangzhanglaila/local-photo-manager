@@ -515,8 +515,8 @@ The current production source satisfies the vNext architecture criteria when:
 - production runtime has no `iPhoto.legacy` or `iPhoto.models.*` imports.
 - architecture checks run locally; CI is not configured yet.
 - key product behavior remains covered: folder browsing, global indexing, Live
-  Photos, People, Maps fallback, editing, location assignment, trash,
-  import/move/delete/restore, and export.
+  Photos, People, Maps fallback, editing, location assignment, and
+  import/move/export.
 
 Recommended verification after architecture-sensitive changes:
 
@@ -524,6 +524,6 @@ Recommended verification after architecture-sensitive changes:
 python3 tools/check_architecture.py
 .venv/bin/python -m pytest tests/architecture -q
 .venv/bin/python -m pytest tests/application/test_runtime_context.py tests/application/test_library_session.py tests/application/test_scan_library_use_case.py -q
-.venv/bin/python -m pytest tests/application/test_temp_library_end_to_end.py tests/application/test_library_asset_lifecycle_service.py tests/services/test_asset_move_service.py tests/services/test_restoration_service.py -q
+.venv/bin/python -m pytest tests/application/test_temp_library_end_to_end.py tests/application/test_library_asset_lifecycle_service.py tests/services/test_asset_move_service.py -q
 .venv/bin/python -m pytest tests/performance -q
 ```

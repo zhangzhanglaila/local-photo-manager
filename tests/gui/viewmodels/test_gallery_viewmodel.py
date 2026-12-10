@@ -9,7 +9,6 @@ import pytest
 
 from iPhoto.i18n import tr
 
-from iPhoto.config import RECENTLY_DELETED_DIR_NAME
 from iPhoto.cache.index_store import get_global_repository, reset_global_repository
 from iPhoto.domain.models.core import MediaType
 from iPhoto.people.index_coordinator import PeopleSnapshotEvent, reset_people_index_coordinators
@@ -31,20 +30,12 @@ class _FakeSignal:
             handler(*args)
 
 
-class FakeLocationTrashService:
+class FakeLocationService:
     def __init__(self, library_root: Path | None = None) -> None:
         self._library_root = library_root
-        self.deleted_root = (
-            library_root / RECENTLY_DELETED_DIR_NAME if library_root is not None else None
-        )
         self.locationAssetsLoaded = _FakeSignal()
         self.errorRaised = _FakeSignal()
-        self.prepared_calls = 0
         self.location_requests = 0
-
-    def prepare_recently_deleted(self) -> Path | None:
-        self.prepared_calls += 1
-        return self.deleted_root
 
     def request_location_assets(self) -> tuple[int, Path] | None:
         if self._library_root is None:
@@ -56,7 +47,7 @@ class FakeLocationTrashService:
 def _make_vm(
     *,
     library_root: Path | None = None,
-    location_trash_service: FakeLocationTrashService | None = None,
+    location_service: FakeLocationService | None = None,
     people_service=None,
     return_service: bool = False,
 ):
@@ -67,13 +58,13 @@ def _make_vm(
     context.library.location_service = None
     facade = MagicMock()
     asset_state_service = MagicMock()
-    nav_service = location_trash_service or FakeLocationTrashService(library_root)
+    nav_service = location_service or FakeLocationService(library_root)
     vm = GalleryViewModel(
         store=store,
         context=context,
         facade=facade,
         asset_state_service=asset_state_service,
-        location_trash_service=nav_service,
+        location_service=nav_service,
     )
     result = (vm, store, context, facade, asset_state_service, nav_service)
     if return_service:
@@ -173,28 +164,6 @@ def test_open_all_photos_loads_root_query(tmp_path: Path) -> None:
     query = store.load_selection.call_args.kwargs["query"]
     assert query.album_path is None
     assert vm.static_selection.value == "All Photos"
-
-
-def test_open_recently_deleted_uses_deleted_root(tmp_path: Path) -> None:
-    library_root = tmp_path / "Library"
-    deleted_root = library_root / RECENTLY_DELETED_DIR_NAME
-    location_service = FakeLocationTrashService(library_root)
-    location_service.deleted_root = deleted_root
-    vm, store, context, _facade, _asset_service, nav_service = _make_vm(
-        library_root=library_root,
-        location_trash_service=location_service,
-        return_service=True,
-    )
-
-    vm.open_recently_deleted()
-
-    store.load_selection.assert_called_once()
-    active_root = store.load_selection.call_args.args[0]
-    query = store.load_selection.call_args.kwargs["query"]
-    assert active_root == deleted_root
-    assert query.album_path == RECENTLY_DELETED_DIR_NAME
-    assert nav_service.prepared_calls == 1
-    context.library.ensure_deleted_directory.assert_not_called()
 
 
 def test_open_filtered_collection_sets_media_types(tmp_path: Path) -> None:
@@ -529,7 +498,6 @@ def test_album_context_menu_state_exposes_album_semantics(tmp_path: Path) -> Non
     assert context.entity_kind == "album"
     assert context.entity_id == str(album)
     assert context.active_root == album
-    assert context.is_recently_deleted is False
 
 
 def test_people_context_menu_state_exposes_person_gallery_semantics(tmp_path: Path) -> None:
@@ -564,25 +532,6 @@ def test_pinned_group_context_menu_state_exposes_group_gallery_semantics(tmp_pat
     assert context.entity_id == "group-a"
     assert context.active_root == tmp_path
     assert context.is_cluster_gallery is True
-
-
-def test_recently_deleted_context_menu_state_marks_deleted_surface(tmp_path: Path) -> None:
-    library_root = tmp_path / "Library"
-    deleted_root = library_root / RECENTLY_DELETED_DIR_NAME
-    location_service = FakeLocationTrashService(library_root)
-    location_service.deleted_root = deleted_root
-    vm, _store, _context, _facade, _asset_service = _make_vm(
-        library_root=library_root,
-        location_trash_service=location_service,
-    )
-
-    vm.open_recently_deleted()
-
-    menu_context = vm.context_menu_state()
-    assert menu_context.gallery_section == "recently_deleted"
-    assert menu_context.entity_kind is None
-    assert menu_context.active_root == deleted_root
-    assert menu_context.is_recently_deleted is True
 
 
 def test_people_cluster_gallery_loads_query_and_returns_to_people(tmp_path: Path) -> None:

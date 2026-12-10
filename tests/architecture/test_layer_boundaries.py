@@ -46,7 +46,7 @@ def test_gui_file_operation_service_planning_import_is_blocked(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "iPhoto"
-    module = source / "gui" / "services" / "restoration_service.py"
+    module = source / "gui" / "services" / "asset_move_service.py"
     module.parent.mkdir(parents=True)
     module.write_text(
         "from iPhoto.infrastructure.services.library_asset_lifecycle_service import LibraryAssetLifecycleService\n"

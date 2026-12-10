@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Mapping
 
-# ``RECENTLY_DELETED_DIR_NAME`` stores the filesystem folder name that acts as
-# the shared trash for the Basic Library.  The directory lives directly under
-# the library root so assets removed from any album end up in a single
-# collection, mirroring the behaviour users expect from other photo managers.
+# ``RECENTLY_DELETED_DIR_NAME`` is the folder name older builds used for asset
+# deletion. The feature is gone, but the name remains as a legacy marker: it is
+# excluded from scans and index queries so a leftover folder on disk is never
+# indexed as if it were a real album.
 RECENTLY_DELETED_DIR_NAME: Final[str] = ".Trash"
 WORK_DIR_NAME: Final[str] = ".iPhoto"
 LEGACY_WORK_DIR_NAMES: Final[tuple[str, ...]] = (".iphoto",)

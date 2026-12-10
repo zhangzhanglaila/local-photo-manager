@@ -132,15 +132,12 @@ class TestMoveOperationResult:
             moved_pairs=[(Path("/src/a.jpg"), Path("/dst/a.jpg"))],
             removed_rels=["a.jpg"],
             added_rels=["a.jpg"],
-            is_delete=False,
-            is_restore=False,
             source_ok=True,
             destination_ok=True,
         )
         assert result.source_root == Path("/src")
         assert len(result.moved_pairs) == 1
         assert result.removed_rels == ["a.jpg"]
-        assert result.is_delete is False
         assert result.source_ok is True
 
     def test_default_values(self) -> None:
@@ -153,8 +150,6 @@ class TestMoveOperationResult:
         assert result.moved_pairs == []
         assert result.removed_rels == []
         assert result.added_rels == []
-        assert result.is_delete is False
-        assert result.is_restore is False
         assert result.source_ok is True
         assert result.destination_ok is True
 

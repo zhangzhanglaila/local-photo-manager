@@ -54,8 +54,7 @@ WIDGET_FORBIDDEN_IMPORTS = {
 }
 
 GUI_FILE_OPERATION_SERVICE_FORBIDDEN_FILES = {
-    "gui/services/deletion_service.py",
-    "gui/services/restoration_service.py",
+    "gui/services/asset_move_service.py",
 }
 
 GUI_FILE_OPERATION_SERVICE_FORBIDDEN_IMPORTS = {

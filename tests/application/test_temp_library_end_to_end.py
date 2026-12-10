@@ -37,7 +37,6 @@ from iPhoto.infrastructure.services.library_asset_operation_service import (
 from iPhoto.infrastructure.services.library_scan_service import LibraryScanService
 from iPhoto.bootstrap.library_session import LibrarySession
 from iPhoto.cache.index_store import get_global_repository, reset_global_repository
-from iPhoto.config import RECENTLY_DELETED_DIR_NAME
 from iPhoto.gui.ui.tasks.import_worker import ImportSignals, ImportWorker
 from iPhoto.gui.ui.tasks.move_worker import MoveSignals, MoveWorker
 from iPhoto.media_classifier import ALL_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
@@ -150,16 +149,13 @@ def _make_session(library_root: Path) -> LibrarySession:
     )
 
 
-def _run_move_plan(plan, *, is_restore: bool = False) -> None:
+def _run_move_plan(plan) -> None:
     assert plan.accepted is True
     worker = MoveWorker(
         plan.sources,
         plan.source_root,
         plan.destination_root,
         MoveSignals(),
-        library_root=plan.library_root,
-        trash_root=plan.trash_root,
-        is_restore=is_restore,
         asset_lifecycle_service=plan.asset_lifecycle_service,
     )
     worker.run()
@@ -258,127 +254,6 @@ def test_move_worker_moves_between_albums_inside_temp_library(
     assert not asset.exists()
     assert (album_b / "photo.jpg").exists()
     assert set(indexed) == {"AlbumB/photo.jpg"}
-
-
-def test_delete_and_restore_preserve_trash_metadata_in_temp_library(
-    tmp_path: Path,
-    qapp: QCoreApplication,
-) -> None:
-    library_root = tmp_path / "Library"
-    album_root = library_root / "AlbumA"
-    album_root.mkdir(parents=True)
-    (album_root / ".iphoto.album.json").write_text(
-        '{"id": "album-a"}',
-        encoding="utf-8",
-    )
-    asset = album_root / "photo.jpg"
-    asset.write_bytes(b"delete-and-restore")
-    trash_root = library_root / RECENTLY_DELETED_DIR_NAME
-    trash_root.mkdir()
-    session = _make_session(library_root)
-    session.scans.rescan_album(library_root)
-
-    delete_plan = session.asset_operations.plan_delete_request(
-        [asset],
-        trash_root=trash_root,
-    )
-    _run_move_plan(delete_plan)
-
-    trashed = trash_root / "photo.jpg"
-    indexed_after_delete = {
-        row["rel"]: row
-        for row in get_global_repository(library_root).read_all(filter_hidden=False)
-    }
-    trashed_row = indexed_after_delete[f"{RECENTLY_DELETED_DIR_NAME}/photo.jpg"]
-    assert not asset.exists()
-    assert trashed.exists()
-    assert trashed_row["original_rel_path"] == "AlbumA/photo.jpg"
-    assert isinstance(trashed_row["original_album_id"], str)
-    assert trashed_row["original_album_id"]
-    assert str(trashed_row["original_album_subpath"]).endswith("photo.jpg")
-
-    restore_plan = session.asset_operations.plan_restore_request(
-        [trashed],
-        trash_root=trash_root,
-    )
-    assert restore_plan.errors == []
-    assert len(restore_plan.batches) == 1
-    _run_move_plan(restore_plan.batches[0], is_restore=True)
-
-    indexed_after_restore = {
-        row["rel"]: row
-        for row in get_global_repository(library_root).read_all(filter_hidden=False)
-    }
-    restored_row = indexed_after_restore["AlbumA/photo.jpg"]
-    assert (album_root / "photo.jpg").exists()
-    assert not trashed.exists()
-    assert restored_row.get("original_rel_path") is None
-    assert restored_row.get("original_album_id") is None
-    assert restored_row.get("original_album_subpath") is None
-
-
-def test_library_rescan_does_not_break_recently_deleted_restore(
-    tmp_path: Path,
-    qapp: QCoreApplication,
-) -> None:
-    pil_image = pytest.importorskip("PIL.Image")
-
-    library_root = tmp_path / "Library"
-    album_root = library_root / "AlbumA"
-    album_root.mkdir(parents=True)
-    (album_root / ".iphoto.album.json").write_text(
-        '{"id": "album-a"}',
-        encoding="utf-8",
-    )
-    asset = album_root / "photo.jpg"
-    pil_image.new("RGB", (4, 4), color="red").save(asset)
-    trash_root = library_root / RECENTLY_DELETED_DIR_NAME
-    trash_root.mkdir()
-
-    scan_service = LibraryScanService(library_root)
-    lifecycle_service = LibraryAssetLifecycleService(
-        library_root,
-        scan_service=scan_service,
-    )
-    operation_service = LibraryAssetOperationService(
-        library_root,
-        lifecycle_service=lifecycle_service,
-    )
-
-    scan_service.rescan_album(library_root)
-    delete_plan = operation_service.plan_delete_request([asset], trash_root=trash_root)
-    _run_move_plan(delete_plan)
-
-    indexed_after_delete = {
-        row["rel"]: row
-        for row in get_global_repository(library_root).read_all(filter_hidden=False)
-    }
-    trashed_rel = f"{RECENTLY_DELETED_DIR_NAME}/photo.jpg"
-    assert indexed_after_delete[trashed_rel]["original_rel_path"] == "AlbumA/photo.jpg"
-
-    scan_service.rescan_album(library_root)
-    indexed_after_library_rescan = {
-        row["rel"]: row
-        for row in get_global_repository(library_root).read_all(filter_hidden=False)
-    }
-    assert trashed_rel in indexed_after_library_rescan
-    assert indexed_after_library_rescan[trashed_rel]["original_rel_path"] == "AlbumA/photo.jpg"
-
-    scan_service.rescan_album(trash_root)
-    indexed_after_trash_rescan = {
-        row["rel"]: row
-        for row in get_global_repository(library_root).read_all(filter_hidden=False)
-    }
-    assert indexed_after_trash_rescan[trashed_rel]["original_rel_path"] == "AlbumA/photo.jpg"
-
-    restore_plan = operation_service.plan_restore_request([trash_root / "photo.jpg"], trash_root=trash_root)
-    assert restore_plan.errors == []
-    assert len(restore_plan.batches) == 1
-    assert restore_plan.batches[0].destination_root == album_root
-
-    _run_move_plan(restore_plan.batches[0], is_restore=True)
-    assert (album_root / "photo.jpg").exists()
-    assert not (trash_root / "photo.jpg").exists()
 
 
 def test_favorite_survives_rescan_in_temp_library(

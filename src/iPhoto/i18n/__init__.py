@@ -131,15 +131,9 @@ _ZH: dict[str, str] = {
     "status.import_progress": "导入中…（{current}/{total}）",
     "status.import_rescanning": "正在重新扫描以完成导入…",
 
-    # -- Status bar: Move/Delete/Restore --
-    "status.delete_started": "开始删除…",
-    "status.restore_started": "开始还原…",
+    # -- Status bar: Move --
     "status.move_started": "开始移动…",
-    "status.delete_progress": "删除中…（{current}/{total}）",
-    "status.restore_progress": "还原中…（{current}/{total}）",
     "status.move_progress": "移动中…（{current}/{total}）",
-    "status.delete_rescanning": "正在重新扫描以完成删除…",
-    "status.restore_rescanning": "正在重新扫描以完成还原…",
     "status.move_rescanning": "正在重新扫描以完成移动…",
 
     # -- Status bar: Export --
@@ -151,11 +145,6 @@ _ZH: dict[str, str] = {
     "status.export_exporting": "正在导出 {total} 张已编辑的图片…",
 
     # -- Context menu --
-    "msg.cannot_delete_recently_deleted": "已删除项目中的文件无法再次删除。",
-    "msg.select_items_to_delete": "请先选择要删除的项目。",
-    "msg.deleted": "已删除",
-    "msg.select_items_to_restore": "请先选择要还原的项目。",
-    "msg.restoring": "正在还原…",
     "msg.select_items_to_copy": "请先选择要复制的项目。",
     "msg.files_not_available": "所选文件在磁盘上不可用。",
     "msg.copied_to_clipboard": "已复制到剪贴板",
@@ -192,8 +181,6 @@ _ZH: dict[str, str] = {
     "dialog.basic_library_bound": "基础图库已绑定到 {root}",
     "dialog.prompt_bind_library": "请选择一个文件夹作为基础图库。",
     "dialog.bind_basic_library": "绑定基础图库",
-    "dialog.restore_failed": "还原失败",
-    "dialog.restore_to_root_msg": "无法找到 '{name}' 的原始相册或确定其原始位置。是否要将此文件还原到主「基础图库」文件夹？",
     "dialog.yes": "是",
     "dialog.no": "否",
     "dialog.remove_library": "移除图库",
@@ -339,8 +326,6 @@ _ZH: dict[str, str] = {
     "menu.export": "导出",
     "menu.set_as_cover": "设为封面",
     "menu.move_to": "移动到",
-    "menu.delete": "删除",
-    "menu.restore": "还原",
     "menu.paste": "粘贴",
     "menu.open_folder": "打开文件夹位置",
 
@@ -502,7 +487,6 @@ _ZH: dict[str, str] = {
     'sidebar.favorites': '个人收藏',
     'sidebar.people': '人物',
     'sidebar.location': '地点',
-    'sidebar.recently_deleted': '最近删除',
     'organize.searching_duplicates': '正在查找重复照片…',
     'organize.no_duplicates': '没有发现重复照片',
     'organize.duplicates_found': '发现 {groups} 组重复照片（共 {photos} 张）',
@@ -789,15 +773,9 @@ _EN: dict[str, str] = {
     "status.import_progress": "Importing… ({current}/{total})",
     "status.import_rescanning": "Rescanning to complete import…",
 
-    # -- Status bar: Move/Delete/Restore --
-    "status.delete_started": "Starting delete…",
-    "status.restore_started": "Starting restore…",
+    # -- Status bar: Move --
     "status.move_started": "Starting move…",
-    "status.delete_progress": "Deleting… ({current}/{total})",
-    "status.restore_progress": "Restoring… ({current}/{total})",
     "status.move_progress": "Moving… ({current}/{total})",
-    "status.delete_rescanning": "Rescanning to complete delete…",
-    "status.restore_rescanning": "Rescanning to complete restore…",
     "status.move_rescanning": "Rescanning to complete move…",
 
     # -- Status bar: Export --
@@ -809,11 +787,6 @@ _EN: dict[str, str] = {
     "status.export_exporting": "Exporting {total} edited images…",
 
     # -- Context menu --
-    "msg.cannot_delete_recently_deleted": "Items inside Recently Deleted cannot be deleted again.",
-    "msg.select_items_to_delete": "Please select items to delete first.",
-    "msg.deleted": "Deleted",
-    "msg.select_items_to_restore": "Please select items to restore first.",
-    "msg.restoring": "Restoring…",
     "msg.select_items_to_copy": "Please select items to copy first.",
     "msg.files_not_available": "Selected files are not available on disk.",
     "msg.copied_to_clipboard": "Copied to clipboard",
@@ -850,8 +823,6 @@ _EN: dict[str, str] = {
     "dialog.basic_library_bound": "Basic Library bound to {root}",
     "dialog.prompt_bind_library": "Please select a folder as the Basic Library.",
     "dialog.bind_basic_library": "Bind Basic Library",
-    "dialog.restore_failed": "Restore Failed",
-    "dialog.restore_to_root_msg": "The original album for '{name}' could not be found or its original location could not be determined. Do you want to restore this file to the main 'Basic Library' folder instead?",
     "dialog.yes": "Yes",
     "dialog.no": "No",
     "dialog.remove_library": "Remove Library",
@@ -997,8 +968,6 @@ _EN: dict[str, str] = {
     "menu.export": "Export",
     "menu.set_as_cover": "Set as Cover",
     "menu.move_to": "Move to",
-    "menu.delete": "Delete",
-    "menu.restore": "Restore",
     "menu.paste": "Paste",
     "menu.open_folder": "Open Folder Location",
 
@@ -1160,7 +1129,6 @@ _EN: dict[str, str] = {
     'sidebar.favorites': 'Favorites',
     'sidebar.people': 'People',
     'sidebar.location': 'Location',
-    'sidebar.recently_deleted': 'Recently Deleted',
     'organize.searching_duplicates': 'Searching for duplicates…',
     'organize.no_duplicates': 'No duplicates found',
     'organize.duplicates_found': 'Found {groups} duplicate groups ({photos} photos)',

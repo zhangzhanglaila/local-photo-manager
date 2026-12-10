@@ -207,15 +207,3 @@ class DialogController:
             title=tr("dialog.bind_basic_library"),
         )
         self.bind_library_dialog()
-
-    def prompt_restore_to_root(self, filename: str) -> bool:
-        """Ask whether *filename* should be restored to the library root."""
-
-        message = tr("dialog.restore_to_root_msg", name=filename)
-        return dialogs.confirm_action(
-            self._parent,
-            message,
-            title=tr("dialog.restore_failed"),
-            yes_label=tr("dialog.yes"),
-            no_label=tr("dialog.no"),
-        )

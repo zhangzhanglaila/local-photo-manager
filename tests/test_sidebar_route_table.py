@@ -50,9 +50,6 @@ class _Host(NavigationCoordinator):
     def open_all_photos(self) -> None:
         self.opened.append("all_photos")
 
-    def open_recently_deleted(self) -> None:
-        self.opened.append("recently_deleted")
-
     def open_people_view(self) -> None:
         self.opened.append("people")
 

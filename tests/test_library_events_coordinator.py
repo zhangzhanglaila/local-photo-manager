@@ -52,17 +52,14 @@ class _Sidebar:
         self.refreshed += 1
 
 
-def _make(library_root: Path | None = None, trash_root: Path | None = None):
+def _make(library_root: Path | None = None):
     pinned = _Pinned()
     thumbnails = _Thumbnails()
     gallery = _Gallery()
     toast = _Toast()
     sidebar = _Sidebar()
     context = SimpleNamespace(
-        library=SimpleNamespace(
-            root=lambda: library_root,
-            deleted_directory=lambda: trash_root,
-        )
+        library=SimpleNamespace(root=lambda: library_root)
     )
     window = SimpleNamespace(
         ui=SimpleNamespace(
@@ -128,14 +125,9 @@ def test_successful_move_shows_the_toast(tmp_path: Path) -> None:
     assert toast.shown == ["Moved"]
 
 
-def test_delete_and_failed_moves_do_not_show_the_toast(tmp_path: Path) -> None:
-    trash = tmp_path / "Trash"
-    coordinator, _pinned, _thumbnails, _gallery, toast, _sidebar = _make(
-        trash_root=trash
-    )
+def test_failed_moves_do_not_show_the_toast() -> None:
+    coordinator, _pinned, _thumbnails, _gallery, toast, _sidebar = _make()
 
-    coordinator.on_move_finished(tmp_path / "A", trash, True, "Moved to trash")
-    coordinator.on_move_finished(trash, tmp_path / "A", True, "Restored")
-    coordinator.on_move_finished(tmp_path / "A", tmp_path / "B", False, "Failed")
+    coordinator.on_move_finished(Path("A"), Path("B"), False, "Failed")
 
     assert toast.shown == []

@@ -213,10 +213,6 @@ class NavigationCoordinator(QObject):
         self._gallery_vm.open_all_photos()
         self._set_grid_empty_mode(None)
 
-    def open_recently_deleted(self) -> None:
-        self._begin_navigation()
-        self._gallery_vm.open_recently_deleted()
-
     def open_location_view(self) -> None:
         self._begin_navigation()
         self._gallery_vm.open_location_map()
@@ -252,7 +248,6 @@ class NavigationCoordinator(QObject):
     #: they render. Adding a node means one entry here plus one handler.
     _STATIC_NODE_ROUTES: dict[str, str] = {
         "all photos": "all_photos",
-        "recently deleted": "recently_deleted",
         "albums": "albums_dashboard",
         "favorites": "favorites",
         "videos": "videos",
@@ -272,10 +267,6 @@ class NavigationCoordinator(QObject):
 
     def _open_static_all_photos(self) -> None:
         self.open_all_photos()
-        self._set_grid_empty_mode(None)
-
-    def _open_static_recently_deleted(self) -> None:
-        self.open_recently_deleted()
         self._set_grid_empty_mode(None)
 
     def _open_static_albums_dashboard(self) -> None:
@@ -591,10 +582,6 @@ class NavigationCoordinator(QObject):
     def is_all_photos_view(self) -> bool:
         value = self.static_selection()
         return bool(value) and value.casefold() == ALL_PHOTOS_TITLE.casefold()
-
-    def is_recently_deleted_view(self) -> bool:
-        value = self.static_selection()
-        return bool(value) and value.casefold() == "recently deleted"
 
     def sidebar_model(self):
         return self._sidebar.tree_model()

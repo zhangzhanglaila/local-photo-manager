@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from iPhoto.application.dtos import AssetDTO
-from iPhoto.config import RECENTLY_DELETED_DIR_NAME
 from iPhoto.domain.models.core import MediaType
 from iPhoto.domain.models.query import AssetQuery
 
@@ -17,7 +16,6 @@ class _PendingMove:
     destination_album_path: str
     destination_abs: Path
     destination_rel: Path
-    is_delete: bool
 
 
 def should_include_pending(pending: _PendingMove, query: AssetQuery) -> bool:
@@ -36,8 +34,6 @@ def should_include_pending(pending: _PendingMove, query: AssetQuery) -> bool:
                 break
         if not allowed:
             return False
-    if pending.is_delete:
-        return query.album_path == RECENTLY_DELETED_DIR_NAME
     if query.album_path is None:
         return True
     dest_path = pending.destination_album_path

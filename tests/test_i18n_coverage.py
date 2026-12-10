@@ -65,7 +65,6 @@ def test_sidebar_static_nodes_follow_the_language():
     set_language("en")
     assert tr("sidebar.home") == "Home"
     assert tr("sidebar.albums") == "Albums"
-    assert tr("sidebar.recently_deleted") == "Recently Deleted"
 
     set_language("zh")
     assert tr("sidebar.home") == "首页"

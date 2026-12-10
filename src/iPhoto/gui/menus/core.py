@@ -34,7 +34,6 @@ class MenuContext:
     entity_kind: EntityKind = None
     entity_id: str | None = None
     active_root: Path | None = None
-    is_recently_deleted: bool = False
     is_cluster_gallery: bool = False
 
     @property
@@ -57,7 +56,6 @@ class MenuContext:
             entity_kind=self.entity_kind,
             entity_id=self.entity_id,
             active_root=self.active_root,
-            is_recently_deleted=self.is_recently_deleted,
             is_cluster_gallery=self.is_cluster_gallery,
         )
 

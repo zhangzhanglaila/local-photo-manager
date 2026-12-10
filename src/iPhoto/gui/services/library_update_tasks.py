@@ -1,4 +1,4 @@
-"""Qt task transport for library update scans and restore refreshes."""
+"""Qt task transport for library update scans."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 
 from ...infrastructure.services.library_scan_service import LibraryScanService
 from ..background_task_manager import BackgroundTaskManager
-from ...library.workers.rescan_worker import RescanSignals, RescanWorker
 from ...library.workers.scanner_worker import ScannerSignals, ScannerWorker
 from ...utils.pathutils import paths_equal
 
@@ -126,37 +125,6 @@ class LibraryUpdateTaskRunner:
             return scan_root in target.parents
         except (OSError, ValueError):
             return False
-
-    def start_restore_refresh(
-        self,
-        *,
-        root: Path,
-        task_id: str,
-        library_root: Path | None,
-        scan_service: LibraryScanService | None,
-        on_finished: Callable[[Path, bool], None],
-        on_error: Callable[[Path, str], None],
-    ) -> None:
-        """Submit a restored-album refresh task."""
-
-        signals = RescanSignals()
-        worker = RescanWorker(
-            root,
-            signals,
-            library_root=library_root,
-            scan_service=scan_service,
-        )
-        self._task_manager.submit_task(
-            task_id=task_id,
-            worker=worker,
-            progress=signals.progressUpdated,
-            finished=signals.finished,
-            error=signals.error,
-            pause_watcher=False,
-            on_finished=on_finished,
-            on_error=on_error,
-            result_payload=lambda path, ok: (path, ok),
-        )
 
     def _handle_scan_finished(
         self,

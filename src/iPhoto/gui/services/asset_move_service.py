@@ -11,7 +11,6 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ...infrastructure.services.library_asset_operation_service import (
     AssetMovePlan,
     LibraryAssetOperationService,
-    MetadataLookup,
 )
 from ..background_task_manager import BackgroundTaskManager
 from ..ui.tasks.move_worker import MoveSignals, MoveWorker
@@ -30,12 +29,12 @@ class AssetMoveService(QObject):
     moveProgress = Signal(Path, int, int)
     moveFinished = Signal(Path, Path, bool, str)
     # ``moveCompletedDetailed`` mirrors the worker payload so higher-level
-    # components (such as :class:`AppFacade`) can react to restore operations
-    # with additional bookkeeping, e.g. refreshing album views.  Qt's signal
-    # type system does not understand ``list[tuple[Path, Path]]`` so we emit
-    # the raw ``list`` that contains :class:`pathlib.Path` pairs alongside the
-    # worker flags.
-    moveCompletedDetailed = Signal(Path, Path, object, bool, bool, bool, bool)
+    # components (such as :class:`AppFacade`) can react to completed moves with
+    # additional bookkeeping, e.g. refreshing album views.  Qt's signal type
+    # system does not understand ``list[tuple[Path, Path]]`` so we emit the raw
+    # ``list`` that contains :class:`pathlib.Path` pairs alongside the worker
+    # flags.
+    moveCompletedDetailed = Signal(Path, Path, object, bool, bool)
     errorRaised = Signal(str)
 
     def __init__(
@@ -51,34 +50,19 @@ class AssetMoveService(QObject):
         self._current_album_getter = current_album_getter
         self._library_manager_getter = library_manager_getter
 
-    def move_assets(
-        self,
-        sources: Iterable[Path],
-        destination: Path,
-        *,
-        operation: str = "move",
-        metadata_lookup: MetadataLookup | None = None,
-    ) -> bool:
-        """Validate *sources* and queue a worker for the requested *operation*.
-
-        ``operation`` accepts ``"move"`` (default), ``"delete"`` when moving items
-        into Recently Deleted, and ``"restore"`` when returning files from the trash
-        to their original albums.  The distinction matters because restore jobs must
-        avoid annotating the destination index with ``original_rel_path`` entries
-        while delete jobs must do the opposite.
-        """
+    def move_assets(self, sources: Iterable[Path], destination: Path) -> bool:
+        """Validate *sources* and queue a worker that moves them to *destination*."""
 
         album = self._current_album_getter()
-        if album is None and operation.lower() == "move":
+        if album is None:
             self.errorRaised.emit("No album is currently open.")
             return False
         library_manager = self._library_manager_getter()
         try:
             operation_service = self._operation_service(
                 library_manager,
-                current_album_root=album.root if album is not None else None,
+                current_album_root=album.root,
                 destination=destination,
-                operation=operation,
             )
         except RuntimeError as exc:
             self.errorRaised.emit(str(exc))
@@ -86,10 +70,7 @@ class AssetMoveService(QObject):
         plan = operation_service.plan_move_request(
             sources,
             destination,
-            current_album_root=album.root if album is not None else None,
-            operation=operation,
-            trash_root=self._deleted_directory(library_manager),
-            metadata_lookup=metadata_lookup,
+            current_album_root=album.root,
         )
         return self.submit_plan(plan)
 
@@ -124,13 +105,10 @@ class AssetMoveService(QObject):
             plan.source_root,
             plan.destination_root,
             signals,
-            library_root=plan.library_root,
-            trash_root=plan.trash_root,
-            is_restore=plan.operation == "restore",
             asset_lifecycle_service=plan.asset_lifecycle_service,
         )
         unique_task_id = (
-            f"move:{plan.operation}:{plan.source_root}->{plan.destination_root}:{uuid.uuid4().hex}"
+            f"move:{plan.source_root}->{plan.destination_root}:{uuid.uuid4().hex}"
         )
         # Move requests share their origin and target directories, so we need a unique
         # suffix on the identifier to allow queuing multiple operations without the
@@ -160,9 +138,8 @@ class AssetMoveService(QObject):
         self,
         library_manager: Optional["LibraryRuntimeController"],
         *,
-        current_album_root: Path | None,
+        current_album_root: Path,
         destination: Path,
-        operation: str,
     ) -> LibraryAssetOperationService:
         library_root = (
             optional_path(library_manager.root()) if library_manager is not None else None
@@ -170,7 +147,6 @@ class AssetMoveService(QObject):
         use_bound_library = (
             library_root is not None
             and self._operation_targets_bound_library(
-                operation=operation,
                 current_album_root=current_album_root,
                 destination=destination,
                 library_root=library_root,
@@ -189,36 +165,13 @@ class AssetMoveService(QObject):
             "LibrarySession."
         )
 
-    def _deleted_directory(
-        self,
-        library_manager: Optional["LibraryRuntimeController"],
-    ) -> Path | None:
-        if library_manager is None:
-            return None
-        deleted_directory = getattr(library_manager, "deleted_directory", None)
-        if not callable(deleted_directory):
-            return None
-        try:
-            candidate = deleted_directory()
-        except Exception:
-            return None
-        return optional_path(candidate)
-
     def _operation_targets_bound_library(
         self,
         *,
-        operation: str,
-        current_album_root: Path | None,
+        current_album_root: Path,
         destination: Path,
         library_root: Path,
     ) -> bool:
-        operation_normalized = operation.lower()
-        if operation_normalized == "delete":
-            return True
-        if operation_normalized == "restore":
-            return self._path_is_descendant(destination, library_root)
-        if current_album_root is None:
-            return False
         return self._path_is_descendant(
             current_album_root,
             library_root,
@@ -264,78 +217,31 @@ class AssetMoveService(QObject):
 
         success = bool(moved_pairs) and source_ok and destination_ok
 
-        # Surface the rich completion payload so listeners can distinguish
-        # between deletes, restores, and plain moves without replicating the
-        # worker bookkeeping logic in multiple layers.
+        # Surface the rich completion payload so listeners can update the albums
+        # that were touched without replicating the worker bookkeeping logic in
+        # multiple layers.
         self.moveCompletedDetailed.emit(
             source_root,
             destination_root,
             moved_pairs,
             source_ok,
             destination_ok,
-            worker.is_trash_destination,
-            worker.is_restore_operation,
         )
 
-        delete_operation = worker.is_trash_destination and not worker.is_restore_operation
-        restore_operation = worker.is_restore_operation
         if not moved_pairs:
-            if delete_operation:
-                message = "No items were deleted."
-            elif restore_operation:
-                # Returning an empty string prevents the status bar from
-                # showing the standard restore completion toast when the user
-                # declined the fallback or when no files could be restored.
-                # The controller clears the transient text in this scenario so
-                # the previous progress copy does not linger.
-                message = ""
-            else:
-                message = "No files were moved."
+            message = "No files were moved."
         else:
             label = "item" if len(moved_pairs) == 1 else "items"
-            if restore_operation:
-                verb = "Restored"
-                if source_ok and destination_ok:
-                    message = f"{verb} {len(moved_pairs)} {label}."
-                elif source_ok and not destination_ok:
-                    message = (
-                        f"{verb} {len(moved_pairs)} {label}, but updating the destination album failed."
-                    )
-                elif destination_ok and not source_ok:
-                    message = (
-                        f"{verb} {len(moved_pairs)} {label}, but updating Recently Deleted failed."
-                    )
-                else:
-                    message = (
-                        f"{verb} {len(moved_pairs)} {label}, but updating Recently Deleted "
-                        "and the destination album failed."
-                    )
+            if source_ok and destination_ok:
+                message = f"Moved {len(moved_pairs)} {label}."
+            elif source_ok or destination_ok:
+                message = (
+                    f"Moved {len(moved_pairs)} {label}, but refreshing one album failed."
+                )
             else:
-                verb = "Deleted" if delete_operation else "Moved"
-                if source_ok and destination_ok:
-                    message = f"{verb} {len(moved_pairs)} {label}."
-                elif delete_operation:
-                    if source_ok and not destination_ok:
-                        message = (
-                            f"{verb} {len(moved_pairs)} {label}, but updating Recently Deleted failed."
-                        )
-                    elif destination_ok and not source_ok:
-                        message = (
-                            f"{verb} {len(moved_pairs)} {label}, but updating the original album failed."
-                        )
-                    else:
-                        message = (
-                            f"{verb} {len(moved_pairs)} {label}, but updating the original album "
-                            "and Recently Deleted failed."
-                        )
-                elif source_ok or destination_ok:
-                    message = (
-                        f"{verb} {len(moved_pairs)} {label}, but refreshing one album failed."
-                    )
-                else:
-                    message = (
-                        f"{verb} {len(moved_pairs)} {label}, but refreshing both albums failed."
-                    )
+                message = (
+                    f"Moved {len(moved_pairs)} {label}, but refreshing both albums failed."
+                )
 
         self.moveFinished.emit(source_root, destination_root, success, message)
 

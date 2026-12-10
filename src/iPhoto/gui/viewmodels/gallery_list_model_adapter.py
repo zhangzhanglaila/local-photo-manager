@@ -261,11 +261,10 @@ class GalleryListModelAdapter(QAbstractListModel):
         if idx.isValid():
             self.dataChanged.emit(idx, idx, [Roles.FEATURED])
 
-    def optimistic_move_paths(self, paths: list[Path], destination_root: Path, *, is_delete: bool) -> bool:
+    def optimistic_move_paths(self, paths: list[Path], destination_root: Path) -> bool:
         removed_rows, inserted_dtos = self._store.apply_optimistic_move(
             paths,
             destination_root,
-            is_delete=is_delete,
         )
         if removed_rows:
             rows = sorted(set(removed_rows), reverse=True)

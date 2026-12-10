@@ -103,8 +103,6 @@ class AlbumTreeModel(QAbstractItemModel):
         "Location",
     )
 
-    TRAILING_STATIC_NODES: tuple[str, ...] = ("Recently Deleted",)
-
     # Static nodes keep their English identity (dispatch compares these strings);
     # only the label shown in the tree is translated.
     _STATIC_TITLE_KEYS: dict[str, str] = {
@@ -115,7 +113,6 @@ class AlbumTreeModel(QAbstractItemModel):
         "Favorites": "sidebar.favorites",
         "People": "sidebar.people",
         "Location": "sidebar.location",
-        "Recently Deleted": "sidebar.recently_deleted",
         ALBUMS_SECTION_TITLE: "sidebar.albums",
         PINNED_SECTION_TITLE: "sidebar.pinned",
     }
@@ -131,7 +128,6 @@ class AlbumTreeModel(QAbstractItemModel):
         "favorites": "suit.heart",
         "people": "person.crop.square",
         "location": "mappin.and.ellipse",
-        "recently deleted": "trash",
     }
 
     def __init__(self, library: LibraryRuntimeController, parent: QObject | None = None) -> None:
@@ -327,7 +323,6 @@ class AlbumTreeModel(QAbstractItemModel):
                     header_action="bind_library",
                 )
             )
-            self._add_trailing_static_nodes(self._root_item)
             self.endResetModel()
             return
 
@@ -377,11 +372,6 @@ class AlbumTreeModel(QAbstractItemModel):
                     child_item.add_child(
                         self._create_album_item(grandchild, NodeType.SUBALBUM)
                     )
-        # Append the housekeeping entries to the root so "Recently Deleted"
-        # continues to anchor the very bottom of the sidebar even after Albums was
-        # promoted to a top-level header. The helper also restores the divider that
-        # separated the smart collections from the trash entry in the original UI.
-        self._add_trailing_static_nodes(self._root_item)
         self.set_checked_root_paths(old_checked_strs)
         self.endResetModel()
 
@@ -501,14 +491,6 @@ class AlbumTreeModel(QAbstractItemModel):
             parent.add_child(AlbumTreeItem(title, NodeType.STATIC))
         if add_separator and self.STATIC_NODES:
             parent.add_child(AlbumTreeItem("──────────", NodeType.SEPARATOR))
-
-    def _add_trailing_static_nodes(self, parent: AlbumTreeItem) -> None:
-        """Append the trailing static entries (e.g. "Recently Deleted")."""
-
-        if self.TRAILING_STATIC_NODES:
-            parent.add_child(AlbumTreeItem("──────────", NodeType.SEPARATOR))
-        for title in self.TRAILING_STATIC_NODES:
-            parent.add_child(AlbumTreeItem(title, NodeType.STATIC))
 
     def _create_album_item(self, album: AlbumNode, node_type: NodeType) -> AlbumTreeItem:
         item = AlbumTreeItem(album.title, node_type, album=album)

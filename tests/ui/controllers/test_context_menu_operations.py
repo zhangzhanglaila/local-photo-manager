@@ -21,7 +21,6 @@ def _make_controller(*, selected_paths: list[Path], prepare_cb=None):
 
     facade = MagicMock()
     navigation = MagicMock()
-    navigation.is_recently_deleted_view.return_value = False
 
     controller = ContextMenuController(
         grid_view=grid_view,
@@ -37,40 +36,6 @@ def _make_controller(*, selected_paths: list[Path], prepare_cb=None):
     )
     controller._apply_optimistic_move = MagicMock(return_value=True)  # type: ignore[method-assign]
     return controller, facade
-
-
-def test_delete_selection_prepares_paths_before_mutation() -> None:
-    asset_path = Path("D:/library/video.mp4")
-    events: list[str] = []
-
-    def _prepare(paths: list[Path]) -> None:
-        assert paths == [asset_path]
-        events.append("prepare")
-
-    controller, facade = _make_controller(selected_paths=[asset_path], prepare_cb=_prepare)
-    controller._apply_optimistic_move = MagicMock(  # type: ignore[method-assign]
-        side_effect=lambda paths, is_delete: events.append("optimistic") or True
-    )
-    facade.delete_assets.side_effect = lambda paths: events.append("delete") or True
-
-    assert controller.delete_selection() is True
-    assert events == ["prepare", "delete", "optimistic"]
-
-
-def test_delete_selection_waits_for_backend_acceptance() -> None:
-    asset_path = Path("D:/library/video.mp4")
-    events: list[str] = []
-
-    controller, facade = _make_controller(selected_paths=[asset_path])
-    controller._apply_optimistic_move = MagicMock(  # type: ignore[method-assign]
-        side_effect=lambda paths, is_delete: events.append("optimistic") or True
-    )
-    facade.delete_assets.side_effect = lambda paths: events.append("delete") or False
-
-    assert controller.delete_selection() is False
-    assert events == ["delete"]
-    controller._apply_optimistic_move.assert_not_called()
-    controller._toast.show_toast.assert_not_called()
 
 
 def test_execute_move_to_album_prepares_paths_before_move() -> None:

@@ -11,9 +11,6 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject
 
-from iPhoto.config import RECENTLY_DELETED_DIR_NAME
-from iPhoto.utils.pathutils import paths_equal
-
 
 class LibraryEventsCoordinator(QObject):
     """Handle album renames, People snapshot refreshes and move completion."""
@@ -67,24 +64,12 @@ class LibraryEventsCoordinator(QObject):
         success: bool,
         message: str,
     ) -> None:
-        """Show the lightweight completion toast for successful ordinary moves."""
+        """Show the lightweight completion toast for successful moves."""
 
-        del message
-        if not success or self._is_recently_deleted_move(source, destination):
+        del source, destination, message
+        if not success:
             return
         self._window.ui.notification_toast.show_toast("Moved")
-
-    def _is_recently_deleted_move(self, source: Path, destination: Path) -> bool:
-        trash_root = self._context.library.deleted_directory()
-        if trash_root is not None:
-            return paths_equal(source, trash_root) or paths_equal(
-                destination,
-                trash_root,
-            )
-        return (
-            source.name == RECENTLY_DELETED_DIR_NAME
-            or destination.name == RECENTLY_DELETED_DIR_NAME
-        )
 
 
 __all__ = ["LibraryEventsCoordinator"]

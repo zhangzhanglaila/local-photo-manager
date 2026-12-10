@@ -383,9 +383,8 @@ class LibraryScanService:
         """Persist scan completion side effects for one scope.
 
         This is the higher-level runtime hook used by GUI adapters after a scan
-        completes. It preserves Recently Deleted restore metadata, persists the
-        snapshot and derived links, prunes stale rows, and optionally refreshes
-        Live Photo pairing state.
+        completes. It persists the snapshot and derived links, prunes stale rows,
+        and optionally refreshes Live Photo pairing state.
         """
 
         from .library_asset_lifecycle_service import LibraryAssetLifecycleService
@@ -400,12 +399,6 @@ class LibraryScanService:
         )
         materialized_rows = [dict(row) for row in rows]
 
-        if scan_root.name == RECENTLY_DELETED_DIR_NAME:
-            materialized_rows = lifecycle_service.preserve_trash_metadata(
-                scan_root,
-                materialized_rows,
-            )
-
         self.finalize_scan(scan_root, materialized_rows)
         lifecycle_service.reconcile_missing_scan_rows(
             scan_root,
@@ -419,23 +412,6 @@ class LibraryScanService:
         if pair_live:
             self.pair_album(scan_root)
         return materialized_rows
-
-    def refresh_restored_album(
-        self,
-        root: Path,
-        *,
-        progress_callback: Callable[[int, int], None] | None = None,
-        is_cancelled: Callable[[], bool] | None = None,
-        pair_live: bool = True,
-    ) -> list[dict[str, Any]]:
-        """Refresh one restored album so gallery state and links stay current."""
-
-        return self.rescan_album(
-            root,
-            progress_callback=progress_callback,
-            is_cancelled=is_cancelled,
-            pair_live=pair_live,
-        )
 
     def reconcile_missing_scan_rows(
         self,

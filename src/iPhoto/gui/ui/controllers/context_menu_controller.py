@@ -97,8 +97,6 @@ class ContextMenuController(QObject):
             copy_selection=lambda _ctx: self._copy_selection_to_clipboard(),
             reveal_selection=lambda _ctx: self._reveal_selection_in_file_manager(),
             export_selection=lambda _ctx: self._export_callback(),
-            delete_selection=lambda _ctx: self.delete_selection(),
-            restore_selection=lambda _ctx: self._execute_restore(),
             paste_into_album=lambda _ctx: self._paste_from_clipboard(),
             open_current_folder=lambda _ctx: self._open_current_folder(),
             set_as_cover=self._set_as_cover,
@@ -117,74 +115,6 @@ class ContextMenuController(QObject):
 
         global_pos = self._grid_view.viewport().mapToGlobal(point)
         menu.exec(global_pos)
-
-    def delete_selection(self) -> bool:
-        """Move the current selection into the deleted-items collection."""
-
-        if self._navigation is not None and self._navigation.is_recently_deleted_view():
-            self._status_bar.show_message(
-                tr("msg.cannot_delete_recently_deleted"),
-                3000,
-            )
-            return False
-
-        selection_model = self._grid_view.selectionModel()
-        selected_indexes = (
-            list(selection_model.selectedIndexes()) if selection_model else []
-        )
-        paths = self._selected_asset_paths()
-        if not paths:
-            self._status_bar.show_message(tr("msg.select_items_to_delete"), 3000)
-            return False
-
-        try:
-            self._prepare_file_mutation(paths)
-            queued_delete = self._facade.delete_assets(paths)
-            if not queued_delete:
-                return False
-            if not self._apply_optimistic_move(paths, is_delete=True):
-                self._remove_selection_rows(selected_indexes)
-        except Exception:
-            # Rescanning the album restores the rows we removed optimistically.
-            self._facade.rescan_current()
-            raise
-        finally:
-            if self._selection_controller is not None:
-                self._selection_controller.set_selection_mode(False)
-
-        self._toast.show_toast(tr("msg.deleted"))
-        return True
-
-    def _execute_restore(self) -> None:
-        """Restore the current selection to the original albums recorded in the index."""
-
-        selection_model = self._grid_view.selectionModel()
-        selected_indexes = (
-            list(selection_model.selectedIndexes()) if selection_model else []
-        )
-        paths = self._selected_asset_paths()
-        if not paths:
-            self._status_bar.show_message(tr("msg.select_items_to_restore"), 3000)
-            return
-
-        try:
-            self._prepare_file_mutation(paths)
-            queued_restore = self._facade.restore_assets(paths)
-        except Exception:
-            self._facade.rescan_current()
-            raise
-        finally:
-            if self._selection_controller is not None:
-                self._selection_controller.set_selection_mode(False)
-
-        if queued_restore:
-            if selected_indexes:
-                # Removing the rows only after the restore task has been accepted
-                # avoids hiding assets when the backend declined to queue any
-                # work (for example because the user rejected every fallback).
-                if not self._apply_optimistic_move(paths, is_delete=False):
-                    self._remove_selection_rows(selected_indexes)
-            self._toast.show_toast(tr("msg.restoring"))
 
     def _copy_selection_to_clipboard(self) -> None:
         """Copy the selected asset file paths into the system clipboard."""
@@ -357,17 +287,10 @@ class ContextMenuController(QObject):
                 if isinstance(state, MenuContext):
                     return state
 
-        is_recently_deleted = (
-            self._navigation.is_recently_deleted_view()
-            if self._navigation is not None
-            else False
-        )
         return MenuContext(
             surface="gallery",
             selection_kind="empty",
-            gallery_section="recently_deleted" if is_recently_deleted else None,
             active_root=getattr(getattr(self._facade, "current_album", None), "root", None),
-            is_recently_deleted=is_recently_deleted,
         )
 
     def _collect_move_targets(self) -> list[tuple[str, Path]]:
@@ -407,7 +330,7 @@ class ContextMenuController(QObject):
 
     def _set_as_cover_visible(self, context: MenuContext) -> bool:
         asset = context.selected_asset
-        if asset is None or context.is_recently_deleted:
+        if asset is None:
             return False
         if context.entity_kind == "album":
             return context.gallery_section in {"album", "pinned_album"}
@@ -506,19 +429,13 @@ class ContextMenuController(QObject):
         paths: list[Path],
         *,
         destination_root: Path | None = None,
-        is_delete: bool = False,
     ) -> bool:
         handler = getattr(self._asset_model, "optimistic_move_paths", None)
         if not callable(handler):
             return False
-        if destination_root is None and is_delete:
-            library = self._facade.library_manager
-            if library is None:
-                return False
-            destination_root = library.deleted_directory()
         if destination_root is None:
             return False
-        return bool(handler(paths, destination_root, is_delete=is_delete))
+        return bool(handler(paths, destination_root))
 
     def _prepare_file_mutation(self, paths: list[Path]) -> None:
         if self._prepare_paths_for_mutation is None or not paths:

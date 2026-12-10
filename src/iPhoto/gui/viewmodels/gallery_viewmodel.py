@@ -14,14 +14,14 @@ from iPhoto.application.services.location_asset_service import (
     geotagged_asset_from_row,
 )
 from iPhoto.application.contracts.runtime_entry_contract import RuntimeEntryContract
-from iPhoto.config import ALL_PHOTOS_TITLE, DEFAULT_EXCLUDE, DEFAULT_INCLUDE, RECENTLY_DELETED_DIR_NAME
+from iPhoto.config import ALL_PHOTOS_TITLE, DEFAULT_EXCLUDE, DEFAULT_INCLUDE
 from iPhoto.domain.models.core import MediaType
 from iPhoto.domain.models.query import AssetQuery, RELEVANCE_ORDER
 from iPhoto.gui.menus.core import MenuContext
 from iPhoto.gui.coordinators.location_selection_session import LocationSelectionSession
 from iPhoto.gui.facade import AppFacade
-from iPhoto.gui.services.location_trash_navigation_service import (
-    LocationTrashNavigationService,
+from iPhoto.gui.services.location_navigation_service import (
+    LocationNavigationService,
 )
 from iPhoto.gui.services.people_service_resolver import resolve_people_service
 
@@ -44,7 +44,7 @@ class GalleryViewModel(BaseViewModel):
         facade: AppFacade,
         asset_state_service: AssetStateServicePort | None,
         location_session: LocationSelectionSession | None = None,
-        location_trash_service: LocationTrashNavigationService | None = None,
+        location_service: LocationNavigationService | None = None,
     ) -> None:
         super().__init__()
         self._store = store
@@ -52,7 +52,7 @@ class GalleryViewModel(BaseViewModel):
         self._facade = facade
         self._asset_state_service = asset_state_service
         self._location_session = location_session or LocationSelectionSession()
-        self._location_trash_service = location_trash_service or LocationTrashNavigationService(
+        self._location_service = location_service or LocationNavigationService(
             library_manager_getter=lambda: self._context.library,
         )
         self._cluster_gallery_origin: Literal["location", "people", None] = None
@@ -78,10 +78,10 @@ class GalleryViewModel(BaseViewModel):
         self.sidebar_path_requested = Signal()
         self.message_requested = Signal()
 
-        self._location_trash_service.locationAssetsLoaded.connect(
+        self._location_service.locationAssetsLoaded.connect(
             self._handle_location_assets_loaded
         )
-        self._location_trash_service.errorRaised.connect(
+        self._location_service.errorRaised.connect(
             lambda message: self.message_requested.emit(message, 3000)
         )
 
@@ -216,24 +216,6 @@ class GalleryViewModel(BaseViewModel):
             self.map_assets_changed.emit(self._filter_assets_by_checked_paths(cached), root)
         else:
             self._request_location_assets(root)
-
-    def open_recently_deleted(self) -> None:
-        root = self._context.library.root()
-        if root is None:
-            self.bind_library_requested.emit()
-            return
-        deleted_root = self._location_trash_service.prepare_recently_deleted()
-        if deleted_root is None:
-            return
-        self._facade.open_album(deleted_root)
-        self._clear_location_context()
-        self._clear_cluster_gallery_context()
-        self._load_query(
-            section="recently_deleted",
-            static_selection="Recently Deleted",
-            root=deleted_root,
-            query=AssetQuery(album_path=RECENTLY_DELETED_DIR_NAME),
-        )
 
     def open_filtered_collection(
         self,
@@ -544,7 +526,7 @@ class GalleryViewModel(BaseViewModel):
         self._request_location_assets(root)
 
     def _request_location_assets(self, root: Path) -> None:
-        request = self._location_trash_service.request_location_assets()
+        request = self._location_service.request_location_assets()
         if request is None:
             _logger.warning("_request_location_assets: request_location_assets returned None")
             return
@@ -712,7 +694,6 @@ class GalleryViewModel(BaseViewModel):
             entity_kind=entity_kind,
             entity_id=entity_id,
             active_root=self.active_root.value,
-            is_recently_deleted=section == "recently_deleted",
             is_cluster_gallery=section in {
                 "cluster_gallery",
                 "people_cluster_gallery",

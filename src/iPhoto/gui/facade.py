@@ -15,9 +15,7 @@ from .services import (
     AlbumMetadataService,
     AssetImportService,
     AssetMoveService,
-    DeletionService,
     LibraryUpdateService,
-    RestorationService,
 )
 
 if TYPE_CHECKING:
@@ -51,7 +49,6 @@ class AppFacade(QObject):
         self._current_album: Optional[Album] = None
         self._pending_index_announcements: Set[Path] = set()
         self._library_manager: Optional["LibraryRuntimeController"] = None
-        self._restore_prompt_handler: Optional[Callable[[str], bool]] = None
         self._model_provider: Optional[Callable[[], Any]] = None
 
         def _pause_watcher() -> None:
@@ -122,23 +119,6 @@ class AppFacade(QObject):
         self._move_service.moveCompletedDetailed.connect(
             self._library_update_service.handle_move_operation_completed
         )
-
-        self._deletion_service = DeletionService(
-            move_service=self._move_service,
-            library_manager_getter=self._get_library_manager,
-            model_provider_getter=lambda: self._model_provider,
-            parent=self,
-        )
-        self._deletion_service.errorRaised.connect(self._on_service_error)
-
-        self._restoration_service = RestorationService(
-            move_service=self._move_service,
-            library_manager_getter=self._get_library_manager,
-            model_provider_getter=lambda: self._model_provider,
-            restore_prompt_getter=lambda: self._restore_prompt_handler,
-            parent=self,
-        )
-        self._restoration_service.errorRaised.connect(self._on_service_error)
 
     def set_model_provider(self, provider: Callable[[], Any]):
         """Inject the new ViewModel provider for legacy operations."""
@@ -335,12 +315,6 @@ class AppFacade(QObject):
         """Propagate library root updates."""
         pass  # Gallery state now lives behind the collection store + VM adapter path.
 
-    def register_restore_prompt(
-        self, handler: Optional[Callable[[str], bool]]
-    ) -> None:
-        """Register *handler* to confirm restore-to-root fallbacks."""
-        self._restore_prompt_handler = handler
-
     def import_files(
         self,
         sources: Iterable[Path],
@@ -360,16 +334,6 @@ class AppFacade(QObject):
         """Move *sources* into *destination* and refresh the relevant albums."""
 
         return self._move_service.move_assets(sources, destination)
-
-    def delete_assets(self, sources: Iterable[Path]) -> bool:
-        """Move *sources* into the dedicated deleted-items folder."""
-
-        return self._deletion_service.delete_assets(sources)
-
-    def restore_assets(self, sources: Iterable[Path]) -> bool:
-        """Return ``True`` when at least one trashed asset restore is scheduled."""
-
-        return self._restoration_service.restore_assets(sources)
 
     def toggle_featured(self, ref: str) -> bool:
         """Toggle *ref* in the active album and mirror the change in the library."""
@@ -416,7 +380,7 @@ class AppFacade(QObject):
     def _get_library_manager(self) -> Optional["LibraryRuntimeController"]:
         return self._library_manager
 
-    @Slot(Path, Path, list, bool, bool, bool, bool)
+    @Slot(Path, Path, list, bool, bool)
     def _handle_move_operation_completed(
         self,
         source_root: Path,
@@ -424,8 +388,6 @@ class AppFacade(QObject):
         moved_pairs: list,
         source_ok: bool,
         destination_ok: bool,
-        is_trash_destination: bool,
-        is_restore_operation: bool,
     ) -> None:
         """Preserve the legacy private API by delegating to the new service."""
         self._library_update_service.handle_move_operation_completed(
@@ -434,8 +396,6 @@ class AppFacade(QObject):
             moved_pairs,
             source_ok,
             destination_ok,
-            is_trash_destination,
-            is_restore_operation,
         )
 
     @Slot(str)

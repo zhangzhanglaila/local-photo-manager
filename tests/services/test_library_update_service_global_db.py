@@ -349,44 +349,6 @@ def test_scan_root_async_requires_bound_session(
     assert "bound LibrarySession" in errors[0]
 
 
-def test_restore_rescan_worker_receives_session_scan_service(
-    tmp_path: Path,
-) -> None:
-    lib_root = tmp_path / "library"
-    album_root = lib_root / "Album"
-    album_root.mkdir(parents=True)
-    scan_service = FakeScanService(lib_root)
-    lifecycle_service = FakeLifecycleService(lib_root)
-
-    class FakeTaskRunner:
-        def __init__(self) -> None:
-            self.calls: list[dict] = []
-
-        def start_restore_refresh(self, **kwargs) -> None:
-            self.calls.append(kwargs)
-
-    task_manager = DummyTaskManager()
-    service = lus.LibraryUpdateService(
-        task_manager=task_manager,
-        current_album_getter=lambda: None,
-        library_manager_getter=lambda: DummyLibrary(
-            lib_root,
-            scan_service=scan_service,
-            lifecycle_service=lifecycle_service,
-        ),
-    )
-    runner = FakeTaskRunner()
-    service._task_runner = runner
-
-    service._refresh_restored_album(album_root, lib_root)
-
-    assert runner.calls
-    call = runner.calls[0]
-    assert call["root"] == album_root
-    assert call["library_root"] == lib_root
-    assert call["scan_service"] is scan_service
-
-
 def test_handle_media_load_failure_uses_lifecycle_service(tmp_path: Path) -> None:
     lib_root = tmp_path / "library"
     album_root = lib_root / "Album"

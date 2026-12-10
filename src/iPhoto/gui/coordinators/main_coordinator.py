@@ -61,8 +61,8 @@ from iPhoto.gui.ui.controllers.window_theme_controller import WindowThemeControl
 from iPhoto.gui.ui.media import MediaAdjustmentCommitter, MediaSelectionSession
 from iPhoto.gui.ui.models.roles import Roles
 from iPhoto.gui.ui.models.spacer_proxy_model import SpacerProxyModel
-from iPhoto.gui.services.location_trash_navigation_service import (
-    LocationTrashNavigationService,
+from iPhoto.gui.services.location_navigation_service import (
+    LocationNavigationService,
 )
 from iPhoto.gui.services.people_service_resolver import resolve_people_service
 from iPhoto.gui.services.ai_index_status import AiIndexStatusPresenter
@@ -140,7 +140,7 @@ class MainCoordinator(QObject):
         self._facade.albumCoverUpdated.connect(
             window.ui.albums_dashboard_page.update_album_cover
         )
-        # Inject ViewModel provider into Facade for legacy operations (restore/delete)
+        # Inject ViewModel provider into Facade for legacy operations
         if self._facade:
             self._facade.set_model_provider(lambda: self._asset_list_vm)
 
@@ -152,7 +152,7 @@ class MainCoordinator(QObject):
 
         # 1. View Router
         self._view_router = ViewRouter(window.ui)
-        self._location_trash_navigation_service = LocationTrashNavigationService(
+        self._location_navigation_service = LocationNavigationService(
             library_manager_getter=lambda: context.library,
             parent=self,
         )
@@ -162,7 +162,7 @@ class MainCoordinator(QObject):
             context=context,
             facade=context.facade,
             asset_state_service=asset_state_service,
-            location_trash_service=self._location_trash_navigation_service,
+            location_service=self._location_navigation_service,
         )
 
         self._people_navigation = PeopleNavigationCoordinator(
@@ -288,7 +288,6 @@ class MainCoordinator(QObject):
 
         # --- Legacy Controllers ---
         self._dialog = DialogController(window, context, window.ui.status_bar)
-        self._facade.register_restore_prompt(self._dialog.prompt_restore_to_root)
         self._status_bar = StatusBarController(
             window.ui.status_bar,
             window.ui.progress_bar,

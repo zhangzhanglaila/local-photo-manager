@@ -138,7 +138,6 @@ def test_group_cluster_gallery_menu_shows_set_as_cover(mock_qmenu_cls) -> None:
         ("favorites", None),
         ("videos", None),
         ("cluster_gallery", None),
-        ("recently_deleted", None),
     ],
 )
 def test_non_cover_gallery_menu_hides_set_as_cover(
@@ -154,7 +153,6 @@ def test_non_cover_gallery_menu_hides_set_as_cover(
             gallery_section=section,
             entity_kind=entity_kind,
             active_root=Path("/library"),
-            is_recently_deleted=section == "recently_deleted",
             is_cluster_gallery=section == "cluster_gallery",
         ),
         selected_assets=[asset],

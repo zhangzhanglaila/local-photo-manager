@@ -15,8 +15,6 @@ class GalleryMenuHandlers:
     copy_selection: Callable[[MenuContext], None]
     reveal_selection: Callable[[MenuContext], None]
     export_selection: Callable[[MenuContext], None]
-    delete_selection: Callable[[MenuContext], None]
-    restore_selection: Callable[[MenuContext], None]
     paste_into_album: Callable[[MenuContext], None]
     open_current_folder: Callable[[MenuContext], None]
     set_as_cover: Callable[[MenuContext], None]
@@ -59,7 +57,7 @@ def gallery_action_specs(
         MenuActionSpec(
             action_id="move_to",
             label=tr("menu.move_to"),
-            is_visible=lambda ctx: _has_selection(ctx) and not ctx.is_recently_deleted,
+            is_visible=_has_selection,
             children=tuple(
                 MenuActionSpec(
                     action_id=f"move_to:{path}",
@@ -67,23 +65,9 @@ def gallery_action_specs(
                     on_trigger=lambda ctx, target=path: handlers.move_to_album(target),
                 )
                 for label, path in (
-                    handlers.move_targets(context)
-                    if _has_selection(context) and not context.is_recently_deleted
-                    else []
+                    handlers.move_targets(context) if _has_selection(context) else []
                 )
             ),
-        ),
-        MenuActionSpec(
-            action_id="delete",
-            label=tr("menu.delete"),
-            on_trigger=handlers.delete_selection,
-            is_visible=lambda ctx: _has_selection(ctx) and not ctx.is_recently_deleted,
-        ),
-        MenuActionSpec(
-            action_id="restore",
-            label=tr("menu.restore"),
-            on_trigger=handlers.restore_selection,
-            is_visible=lambda ctx: _has_selection(ctx) and ctx.is_recently_deleted,
         ),
     ]
     empty_actions = [

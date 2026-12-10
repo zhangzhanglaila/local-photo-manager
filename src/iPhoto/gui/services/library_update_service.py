@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, TYPE_CHECKING
@@ -28,7 +27,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class MoveOperationResult:
-    """Consolidated result of a move / delete / restore operation.
+    """Consolidated result of an asset move operation.
 
     Emitted via :pyattr:`LibraryUpdateService.moveOperationCompleted` so that
     listeners can perform incremental updates instead of a full reload.
@@ -39,8 +38,6 @@ class MoveOperationResult:
     moved_pairs: List[Tuple[Path, Path]] = field(default_factory=list)
     removed_rels: List[str] = field(default_factory=list)
     added_rels: List[str] = field(default_factory=list)
-    is_delete: bool = False
-    is_restore: bool = False
     source_ok: bool = True
     destination_ok: bool = True
 
@@ -293,7 +290,7 @@ class LibraryUpdateService(QObject):
     # ------------------------------------------------------------------
     # Slots wired from :class:`AssetMoveService`
     # ------------------------------------------------------------------
-    @Slot(Path, Path, list, bool, bool, bool, bool)
+    @Slot(Path, Path, list, bool, bool)
     def handle_move_operation_completed(
         self,
         source_root: Path,
@@ -301,8 +298,6 @@ class LibraryUpdateService(QObject):
         moved_pairs_raw: list,
         source_ok: bool,
         destination_ok: bool,
-        _is_trash_destination: bool,
-        is_restore_operation: bool,
     ) -> None:
         """Refresh impacted album views after assets have been moved."""
 
@@ -338,8 +333,6 @@ class LibraryUpdateService(QObject):
             moved_pairs=moved_pairs,
             removed_rels=removed_rels,
             added_rels=added_rels,
-            is_delete=bool(_is_trash_destination and not is_restore_operation),
-            is_restore=is_restore_operation,
             source_ok=source_ok,
             destination_ok=destination_ok,
         )
@@ -406,39 +399,6 @@ class LibraryUpdateService(QObject):
                 target_root = current_root if current_root and self._paths_equal(current_root, candidate) else candidate
                 force_reload = self._consume_forced_reload(candidate)
                 self.assetReloadRequested.emit(target_root, False, force_reload)
-
-        if not is_restore_operation or not destination_ok:
-            return
-
-        if library is None:
-            return
-
-        trash_root = library.deleted_directory()
-        if trash_root is None:
-            return
-
-        if not self._paths_equal(source_root, trash_root):
-            return
-
-        library_root_normalised = (
-            self._normalise_path(library_root) if library_root is not None else None
-        )
-
-        unique_album_roots: Dict[str, Path] = {}
-        for _, destination in moved_pairs:
-            album_root = Path(destination).parent
-            normalised_album = self._normalise_path(album_root)
-            if library_root_normalised is not None:
-                try:
-                    normalised_album.relative_to(library_root_normalised)
-                except ValueError:
-                    continue
-            key = str(normalised_album)
-            if key not in unique_album_roots:
-                unique_album_roots[key] = album_root
-
-        for album_root in unique_album_roots.values():
-            self._refresh_restored_album(album_root, library_root)
 
     # ------------------------------------------------------------------
     # Internal helpers for scan management
@@ -653,54 +613,6 @@ class LibraryUpdateService(QObject):
             self._album_root_cache[str(entry)] = album_root
 
         return album_root
-
-    def _refresh_restored_album(self, album_root: Path, library_root: Optional[Path]) -> None:
-        album_root = Path(album_root)
-        if not album_root.exists():
-            return
-
-        library = self._library_manager()
-        scan_service = getattr(library, "scan_service", None) if library is not None else None
-        task_id = self._build_restore_rescan_task_id(album_root)
-
-        def _on_finished(path: Path, succeeded: bool) -> None:
-            if not succeeded:
-                return
-
-            self.indexUpdated.emit(path)
-            self.linksUpdated.emit(path)
-
-            current_album = self._current_album_getter()
-            current_root = current_album.root if current_album is not None else None
-
-            if current_root is not None and self._paths_equal(current_root, path):
-                force_reload = self._consume_forced_reload(path)
-                self.assetReloadRequested.emit(current_root, False, force_reload)
-                return
-
-            if (
-                library_root is not None
-                and current_root is not None
-                and self._paths_equal(current_root, library_root)
-                and self._path_is_descendant(path, library_root)
-            ):
-                self.assetReloadRequested.emit(current_root, False, False)
-
-        def _on_error(path: Path, message: str) -> None:
-            self.errorRaised.emit(f"Failed to refresh '{path.name}': {message}")
-
-        self._task_runner.start_restore_refresh(
-            root=album_root,
-            task_id=task_id,
-            library_root=library_root,
-            scan_service=scan_service,
-            on_finished=_on_finished,
-            on_error=_on_error,
-        )
-
-    def _build_restore_rescan_task_id(self, album_root: Path) -> str:
-        normalised = self._normalise_path(album_root)
-        return f"restore-rescan:{normalised}:{uuid.uuid4().hex}"
 
     def _normalise_path(self, path: Optional[Path]) -> Path:
         if path is None:

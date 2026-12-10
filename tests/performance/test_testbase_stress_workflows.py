@@ -38,7 +38,6 @@ from iPhoto.infrastructure.services.library_asset_lifecycle_service import Libra
 from iPhoto.infrastructure.services.library_asset_operation_service import LibraryAssetOperationService
 from iPhoto.infrastructure.services.library_scan_service import LibraryScanService
 from iPhoto.cache.index_store import get_global_repository, reset_global_repository
-from iPhoto.config import RECENTLY_DELETED_DIR_NAME
 from iPhoto.core.export import export_asset
 from iPhoto.gui.ui.tasks.move_worker import MoveSignals, MoveWorker
 from iPhoto.media_classifier import ALL_IMAGE_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
@@ -49,13 +48,12 @@ DEFAULT_EXPORT_LIMIT = 40
 
 DEFAULT_MAX_SCAN_SECONDS = 300.0
 DEFAULT_MAX_MOVE_SECONDS = 120.0
-DEFAULT_MAX_DELETE_RESTORE_SECONDS = 180.0
 DEFAULT_MAX_EXPORT_SECONDS = 120.0
 
 RAW_SUFFIXES = ALL_IMAGE_EXTENSIONS - IMAGE_EXTENSIONS
 SUPPORTED_SUFFIXES = ALL_IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 EXPORT_SUFFIXES = (IMAGE_EXTENSIONS | VIDEO_EXTENSIONS) - RAW_SUFFIXES
-IGNORED_PARTS = {".iPhoto", ".iphoto", RECENTLY_DELETED_DIR_NAME}
+IGNORED_PARTS = {".iPhoto", ".iphoto", ".Trash"}
 
 
 class _LightweightFilesystemScanner:
@@ -173,14 +171,12 @@ def _materialize_library(
     sources: Iterable[Path],
     *,
     source_root: Path,
-) -> tuple[Path, Path, Path, list[Path]]:
+) -> tuple[Path, Path, list[Path]]:
     library_root = tmp_path / "Library"
     album_a = library_root / "AlbumA"
     album_b = library_root / "AlbumB"
-    trash_root = library_root / RECENTLY_DELETED_DIR_NAME
     album_a.mkdir(parents=True)
     album_b.mkdir()
-    trash_root.mkdir()
     _write_album_manifest(album_a)
 
     materialized: list[Path] = []
@@ -191,7 +187,7 @@ def _materialize_library(
         _link_or_copy(source, destination)
         materialized.append(destination)
 
-    return library_root, album_b, trash_root, materialized
+    return library_root, album_b, materialized
 
 
 def _write_album_manifest(album_root: Path) -> None:
@@ -229,7 +225,7 @@ def _make_operation_services(
     return scan_service, operation_service
 
 
-def _run_move_plan(plan, *, is_restore: bool = False) -> list[tuple[Path, Path]]:
+def _run_move_plan(plan) -> list[tuple[Path, Path]]:
     assert plan.accepted is True
     assert plan.source_root is not None
     assert plan.destination_root is not None
@@ -248,9 +244,6 @@ def _run_move_plan(plan, *, is_restore: bool = False) -> list[tuple[Path, Path]]
         plan.source_root,
         plan.destination_root,
         signals,
-        library_root=plan.library_root,
-        trash_root=plan.trash_root,
-        is_restore=is_restore,
         asset_lifecycle_service=plan.asset_lifecycle_service,
     )
     worker.run()
@@ -307,7 +300,7 @@ def _indexed_rels(library_root: Path) -> set[str]:
 
 def test_scan_real_testbase_sample_stress(tmp_path: Path) -> None:
     source_root, sources = _sample_testbase_media(limit=_sample_limit())
-    library_root, _album_b, _trash_root, _materialized = _materialize_library(
+    library_root, _album_b, _materialized = _materialize_library(
         tmp_path,
         sources,
         source_root=source_root,
@@ -330,7 +323,7 @@ def test_scan_real_testbase_sample_stress(tmp_path: Path) -> None:
 
 def test_move_real_testbase_sample_stress(tmp_path: Path, qapp: QCoreApplication) -> None:
     source_root, sources = _sample_testbase_media(limit=_sample_limit())
-    library_root, album_b, _trash_root, materialized = _materialize_library(
+    library_root, album_b, materialized = _materialize_library(
         tmp_path,
         sources,
         source_root=source_root,
@@ -365,73 +358,12 @@ def test_move_real_testbase_sample_stress(tmp_path: Path, qapp: QCoreApplication
     )
 
 
-def test_delete_restore_real_testbase_sample_stress(
-    tmp_path: Path,
-    qapp: QCoreApplication,
-) -> None:
-    source_root, sources = _sample_testbase_media(limit=_sample_limit())
-    library_root, _album_b, trash_root, materialized = _materialize_library(
-        tmp_path,
-        sources,
-        source_root=source_root,
-    )
-    scan_service, operation_service = _make_operation_services(library_root)
-    scan_service.rescan_album(library_root, pair_live=False)
-
-    started = time.perf_counter()
-    delete_plan = operation_service.plan_delete_request(
-        materialized,
-        trash_root=trash_root,
-    )
-    deleted = _run_move_plan(delete_plan)
-    assert len(deleted) == len(materialized)
-
-    trash_rels = {
-        rel
-        for rel in _indexed_rels(library_root)
-        if rel.startswith(f"{RECENTLY_DELETED_DIR_NAME}/")
-    }
-    assert len(trash_rels) == len(materialized)
-    trash_rows = [
-        row
-        for row in get_global_repository(library_root).read_all(filter_hidden=False)
-        if str(row.get("rel", "")).startswith(f"{RECENTLY_DELETED_DIR_NAME}/")
-    ]
-    assert all(row.get("original_rel_path") for row in trash_rows)
-
-    restore_plan = operation_service.plan_restore_request(
-        [target for _original, target in deleted],
-        trash_root=trash_root,
-    )
-    assert restore_plan.errors == []
-    restored_count = 0
-    for batch in restore_plan.batches:
-        restored_count += len(_run_move_plan(batch, is_restore=True))
-    elapsed = time.perf_counter() - started
-
-    assert restored_count == len(materialized)
-    assert not any(target.exists() for _original, target in deleted)
-    assert len(
-        {
-            rel
-            for rel in _indexed_rels(library_root)
-            if rel.startswith("AlbumA/")
-        }
-    ) == len(materialized)
-    _assert_under(
-        elapsed,
-        "IPHOTO_STRESS_MAX_DELETE_RESTORE_SECONDS",
-        DEFAULT_MAX_DELETE_RESTORE_SECONDS,
-        f"delete/restore stress ({len(materialized)} files)",
-    )
-
-
 def test_export_real_testbase_sample_stress(tmp_path: Path) -> None:
     source_root, sources = _sample_testbase_media(
         suffixes=EXPORT_SUFFIXES,
         limit=_export_limit(),
     )
-    library_root, _album_b, _trash_root, materialized = _materialize_library(
+    library_root, _album_b, materialized = _materialize_library(
         tmp_path,
         sources,
         source_root=source_root,

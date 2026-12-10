@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable, List, Tuple
 
 from PySide6.QtCore import QObject, QRunnable, Signal
 
@@ -43,9 +43,6 @@ class MoveWorker(QRunnable):
         destination_root: Path,
         signals: MoveSignals,
         *,
-        library_root: Optional[Path] = None,
-        trash_root: Optional[Path] = None,
-        is_restore: bool = False,
         asset_lifecycle_service: LibraryAssetLifecycleService | None = None,
     ) -> None:
         super().__init__()
@@ -55,42 +52,13 @@ class MoveWorker(QRunnable):
         self._destination_root = Path(destination_root)
         self._signals = signals
         self._cancel_requested = False
-        self._library_root = self._resolve_optional(library_root)
-        self._trash_root = self._resolve_optional(trash_root)
-        self._destination_resolved = self._resolve_optional(self._destination_root)
         self._asset_lifecycle_service = asset_lifecycle_service
-        # ``_is_restore`` distinguishes restore workflows (moving files out of the
-        # trash) from ordinary moves and deletions.  The worker needs this flag to
-        # avoid annotating the destination index with ``original_rel_path`` during
-        # restore operations because the receiving album should keep its standard
-        # schema.
-        self._is_restore = bool(is_restore)
-        self._is_trash_destination = bool(
-            self._destination_resolved
-            and self._trash_root
-            and self._destination_resolved == self._trash_root
-        )
 
     @property
     def signals(self) -> MoveSignals:
         """Expose the signal container to callers."""
 
         return self._signals
-
-    @property
-    def is_trash_destination(self) -> bool:
-        """Return ``True`` when files are being moved into the trash folder."""
-
-        # ``_is_trash_destination`` is computed during initialisation so repeated lookups
-        # do not require resolving the paths again.  The facade uses this property to
-        # adjust user-facing status messages ("Delete" vs. "Move").
-        return self._is_trash_destination
-
-    @property
-    def is_restore_operation(self) -> bool:
-        """Return ``True`` when the worker is performing a restore from trash."""
-
-        return self._is_restore
 
     def cancel(self) -> None:
         """Request cancellation of the move operation."""
@@ -129,10 +97,7 @@ class MoveWorker(QRunnable):
                     source_path = source
                 target = self._move_into_destination(source_path)
             except FileNotFoundError:
-                if self._is_trash_destination and not self._is_restore:
-                    LOGGER.debug("Skipping already-missing delete source: %s", source)
-                else:
-                    self._signals.error.emit(f"File not found: {source}")
+                self._signals.error.emit(f"File not found: {source}")
             except OSError as exc:
                 self._signals.error.emit(f"Could not move '{source}': {exc}")
             else:
@@ -147,8 +112,6 @@ class MoveWorker(QRunnable):
                 moved=moved,
                 source_root=self._source_root,
                 destination_root=self._destination_root,
-                trash_root=self._trash_root,
-                is_restore=self._is_restore,
             )
             source_index_ok = result.source_index_ok
             destination_index_ok = result.destination_index_ok
@@ -279,16 +242,6 @@ class MoveWorker(QRunnable):
                 "lifecycle service."
             )
         return self._asset_lifecycle_service
-
-    def _resolve_optional(self, path: Optional[Path]) -> Optional[Path]:
-        """Resolve *path* defensively, returning ``None`` when unavailable."""
-
-        if path is None:
-            return None
-        try:
-            return path.resolve()
-        except OSError:
-            return path
 
     def _resolve_path(self, path: Path) -> Path:
         try:

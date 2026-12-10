@@ -101,8 +101,6 @@ class GalleryMutationMixin:
         self,
         paths: List[Path],
         destination_root: Path,
-        *,
-        is_delete: bool,
     ) -> tuple[list[int], list[AssetDTO]]:
         if not paths:
             return [], []
@@ -146,7 +144,6 @@ class GalleryMutationMixin:
                 destination_album_path=destination_album_path,
                 destination_abs=destination_abs,
                 destination_rel=destination_rel,
-                is_delete=is_delete,
             )
             self._pending_moves.append(pending)
             self._pending_paths.add(key)

@@ -64,7 +64,7 @@ def test_skeleton_when_unbound(qapp: QApplication) -> None:
     assert titles[:2] == [tr("sidebar.home"), tr("sidebar.all_photos")]
     assert tr("sidebar.videos") in titles and tr("sidebar.location") in titles
     assert tr("sidebar.albums") in titles
-    assert tr("sidebar.recently_deleted") in titles
+    assert "Recently Deleted" not in titles
 
     albums_index = _find_child(model, QModelIndex(), tr("sidebar.albums"))
     assert albums_index is not None

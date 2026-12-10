@@ -8,7 +8,6 @@ sub-modules extracted during a refactoring pass:
 * :mod:`.filesystem_watcher` – ``QFileSystemWatcher`` wrapper
 * :mod:`.geo_aggregator`     – ``GeotaggedAsset`` dataclass & collection
 * :mod:`.service_bindings`  – session-scoped service bindings (``bind_*``)
-* :mod:`.trash_manager`      – Trash / deleted-items management
 """
 
 from __future__ import annotations
@@ -34,7 +33,6 @@ from .album_operations import AlbumOperationsMixin
 from .scan_coordinator import ScanCoordinatorMixin
 from .filesystem_watcher import FileSystemWatcherMixin
 from .geo_aggregator import GeoAggregatorMixin
-from .trash_manager import TrashManagerMixin
 
 # Workers are still needed for type annotations in __init__
 from .workers.face_scan_worker import FaceScanWorker
@@ -51,7 +49,6 @@ class LibraryRuntimeController(
     ScanCoordinatorMixin,
     FileSystemWatcherMixin,
     GeoAggregatorMixin,
-    TrashManagerMixin,
     LibraryServiceBindingsMixin,
     QObject,
 ):
@@ -98,7 +95,6 @@ class LibraryRuntimeController(
         self._albums: list[AlbumNode] = []
         self._children: Dict[Path, list[AlbumNode]] = {}
         self._nodes: Dict[Path, AlbumNode] = {}
-        self._deleted_dir: Path | None = None
         self._watcher = QFileSystemWatcher(self)
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
@@ -254,9 +250,9 @@ class LibraryRuntimeController(
 
     def _bind_path(self, root: Path, *, bind_session_if_needed: bool) -> None:
         LOGGER.debug("bind_path: binding to %s", root)
-        # Clear existing watches to ensure initialization operations (like creating
-        # the deleted items folder) do not trigger "directoryChanged" signals
-        # from an active watcher, which would cause a double-refresh.
+        # Clear existing watches so binding a new root does not trigger
+        # `directoryChanged` signals from an active watcher, which would cause a
+        # double-refresh.
         self._clear_watches_for_rebind()
 
         # Cancel any in-flight scan so we do not block UI interactions while
@@ -291,7 +287,6 @@ class LibraryRuntimeController(
         self._geotagged_assets_cache_root = None
         self._sync_workspace_roots()
         LOGGER.debug("bind_path: normalized root=%s", normalized)
-        self._initialize_deleted_dir()
         self._refresh_tree()
         # If the album tree was unchanged, ``_refresh_tree()`` may have skipped
         # rebuilding the QFileSystemWatcher paths. Because ``bind_path()`` just
@@ -490,7 +485,6 @@ class LibraryRuntimeController(
             self._albums = []
             self._children = {}
             self._nodes = {}
-            self._deleted_dir = None
             self._geotagged_assets_cache = None
             self._geotagged_assets_cache_root = None
             self._rebuild_watches()
