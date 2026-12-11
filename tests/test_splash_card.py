@@ -2,11 +2,38 @@
 
 from __future__ import annotations
 
+import ctypes
+import sys
+import time
+from ctypes import wintypes
+
 import pytest
 
 pytest.importorskip("PySide6.QtWidgets", reason="the GUI suite needs Qt")
 
 from iPhoto.gui.ui.widgets import native_splash  # noqa: E402
+
+_GWL_EXSTYLE = -20
+_WS_EX_TOPMOST = 0x00000008
+_WS_EX_TOOLWINDOW = 0x00000080
+
+
+def _win32() -> tuple:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = ctypes.c_long
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    return user32
+
+
+def _wait_until_destroyed(user32, hwnd, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not user32.IsWindow(hwnd):
+            return True
+        time.sleep(0.02)
+    return not user32.IsWindow(hwnd)
 
 
 @pytest.mark.parametrize(
@@ -137,3 +164,67 @@ def test_waiting_shine_only_appears_after_a_stall(qapp) -> None:
     assert splash._stalled(splash._last_progress_at + 0.1) is False
     splash._progress = 100.0
     assert splash._stalled(splash._last_progress_at + 10.0) is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the native card is Win32 only")
+def test_the_card_is_not_a_topmost_window(qapp) -> None:
+    """Clicking an application the card covers has to bring that application forward.
+
+    A ``WS_EX_TOPMOST`` card outranks every other application until it is
+    destroyed, which is what made the start-up card impossible to push below
+    another window.
+    """
+
+    del qapp
+    splash = native_splash.show_native_splash()
+    if splash is None or not splash.is_visible:
+        pytest.skip("the native card could not be created in this session")
+
+    user32 = _win32()
+    hwnd = splash._hwnd
+    try:
+        ex_style = int(user32.GetWindowLongW(hwnd, _GWL_EXSTYLE))
+        assert not ex_style & _WS_EX_TOPMOST, "the card must not outrank other applications"
+        # It still has to stay out of the taskbar and Alt-Tab.
+        assert ex_style & _WS_EX_TOOLWINDOW
+    finally:
+        splash.close()
+
+    assert _wait_until_destroyed(user32, hwnd), "close() has to destroy the card"
+
+
+def test_close_before_the_card_exists_skips_it(qapp) -> None:
+    """A caller that gives up waiting must not leave an orphaned card behind.
+
+    ``start()`` waits three seconds for the window; the launcher falls back to the
+    Qt splash when that expires. If the card had already been queued on the splash
+    thread it used to appear afterwards, with nobody left to close it.
+    """
+
+    del qapp
+    splash = native_splash.NativeSplash()
+
+    def _unexpected() -> None:
+        raise SystemExit("the card must not be created after close()")
+
+    splash._create_window = _unexpected  # type: ignore[method-assign]
+    splash.close()
+    splash._run()
+
+    assert splash.is_visible is False
+
+
+def test_qt_fallback_card_is_not_always_on_top(qapp) -> None:
+    """The Qt fallback has to follow the same Z-order rule as the native card."""
+
+    from PySide6.QtCore import Qt
+
+    from iPhoto.gui.ui.widgets.splash_screen import SplashScreen
+
+    del qapp
+    splash = SplashScreen()
+    try:
+        assert not (splash.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+    finally:
+        splash.close()
+

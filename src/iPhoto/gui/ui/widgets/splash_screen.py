@@ -70,7 +70,12 @@ def _palette() -> dict:
 
 
 class SplashScreen(QWidget):
-    """Frameless startup card; see the native splash for the full design."""
+    """Frameless startup card; see the native splash for the full design.
+
+    Deliberately *not* ``WindowStaysOnTopHint``: a topmost card outranks every
+    other application for as long as it is up, so clicking a window the card
+    covers could not bring that window forward.
+    """
 
     WIDTH = 720
     HEIGHT = 420
@@ -78,9 +83,7 @@ class SplashScreen(QWidget):
     def __init__(self) -> None:
         super().__init__(
             None,
-            Qt.WindowType.SplashScreen
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint,
+            Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedSize(self.WIDTH, self.HEIGHT)

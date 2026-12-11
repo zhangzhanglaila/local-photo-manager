@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import math
 import os
 import threading
@@ -22,9 +23,10 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Optional
 
+_logger = logging.getLogger(__name__)
+
 _WS_POPUP = 0x80000000
 _WS_VISIBLE = 0x10000000
-_WS_EX_TOPMOST = 0x00000008
 _WS_EX_TOOLWINDOW = 0x00000080
 _WS_EX_LAYERED = 0x00080000
 _WS_EX_TRANSPARENT = 0x00000020
@@ -55,7 +57,11 @@ _IDC_ARROW = 32512
 _IDC_WAIT = 32514
 _SW_SHOW = 5
 _SW_SHOWNOACTIVATE = 4
-_HWND_TOPMOST = -1
+#: ``HWND_TOP`` raises a window to the top of the *normal* band. The card uses it
+#: instead of ``HWND_TOPMOST``: a topmost window outranks every other application
+#: until it is destroyed, so clicking an app the card covers could not bring that
+#: app forward.
+_HWND_TOP = 0
 _SWP_NOMOVE = 0x0002
 _SWP_NOSIZE = 0x0001
 _TRANSPARENT = 1
@@ -455,6 +461,10 @@ class NativeSplash:
         self._hwnd: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
+        #: Set by :meth:`close`; the splash thread honours it even when the window
+        #: has not been created yet, so a caller that gives up before the card
+        #: appears cannot leave an orphaned top-level window behind.
+        self._close_requested = False
         self._wndproc = _WNDPROC(self._on_message)
         self._class_name = "iPhotoNativeSplash"
         #: Layered window under the card that carries its drop shadow.
@@ -521,6 +531,15 @@ class NativeSplash:
         return bool(self._hwnd)
 
     def close(self) -> None:
+        """Ask the splash thread to destroy the card.
+
+        The request is remembered because ``start()`` only waits three seconds for
+        the window: a caller that gives up in that window still has to be able to
+        close the card, otherwise the card appeared a moment later and stayed on
+        top of every application for the rest of the process' life.
+        """
+
+        self._close_requested = True
         hwnd = self._hwnd
         if hwnd:
             try:
@@ -563,6 +582,16 @@ class NativeSplash:
 
     # ------------------------------------------------------------------- internals
     def _run(self) -> None:
+        if self._close_requested:
+            # The launcher already fell back to the Qt splash while this thread
+            # was still starting up. Creating the card now would produce a window
+            # nobody owns, which is how a start-up card ended up floating above
+            # every other application.
+            _logger.info(
+                "native splash: close requested before the card existed; not showing it"
+            )
+            self._ready.set()
+            return
         try:
             self._create_window()
         except Exception:  # noqa: BLE001 - cosmetic only
@@ -570,10 +599,14 @@ class NativeSplash:
             self._ready.set()
             return
         self._ready.set()
+        if self._close_requested:
+            user32.PostMessageW(self._hwnd, _WM_CLOSE, 0, 0)
+        _logger.info("native splash: card created")
         message = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(message))
             user32.DispatchMessageW(ctypes.byref(message))
+        _logger.info("native splash: card closed")
 
     def _enable_dpi_awareness(self) -> bool:
         """Make the process DPI aware; report whether it actually is.
@@ -666,7 +699,7 @@ class NativeSplash:
             except OSError:
                 pass
         self._hwnd = user32.CreateWindowExW(
-            _WS_EX_TOPMOST | _WS_EX_TOOLWINDOW,
+            _WS_EX_TOOLWINDOW,
             self._class_name,
             "iPhoto",
             _WS_POPUP | _WS_VISIBLE,
@@ -688,7 +721,9 @@ class NativeSplash:
         user32.SetWindowRgn(self._hwnd, region, True)
 
         user32.ShowWindow(self._hwnd, _SW_SHOW)
-        user32.SetWindowPos(self._hwnd, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE)
+        # Top of the normal band, not topmost: the card must yield when the user
+        # clicks an application underneath it, exactly like any other window.
+        user32.SetWindowPos(self._hwnd, _HWND_TOP, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE)
         # Replace whatever cursor the process inherited from the shell (the
         # hourglass while the application starts) the moment the card is up.
         user32.SetCursor(self._cursor)
@@ -745,7 +780,6 @@ class NativeSplash:
         user32.RegisterClassW(ctypes.byref(wc))
         hwnd = user32.CreateWindowExW(
             _WS_EX_LAYERED
-            | _WS_EX_TOPMOST
             | _WS_EX_TOOLWINDOW
             | _WS_EX_TRANSPARENT
             | _WS_EX_NOACTIVATE,
